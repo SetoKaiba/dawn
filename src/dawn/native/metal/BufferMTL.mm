@@ -217,6 +217,24 @@ MaybeError Buffer::FinalizeMapImpl(BufferState newState) {
     return {};
 }
 
+MaybeError Buffer::UploadData(uint64_t bufferOffset, Span<const std::byte> data) {
+    if (data.empty()) {
+        return {};
+    }
+    if (IsPersistentlyMapped() && mMtlBuffer != nil &&
+        [*mMtlBuffer storageMode] == MTLStorageModeShared) {
+        if (NeedsInitialization() && !IsFullBufferRange(bufferOffset, data.size())) {
+            memset([*mMtlBuffer contents], 0, GetAllocatedSize());
+            GetDevice()->IncrementLazyClearCountForTesting();
+        }
+        SetInitialized(true);
+        char* dst = static_cast<char*>([*mMtlBuffer contents]) + bufferOffset;
+        memcpy(dst, data.data(), data.size());
+        return {};
+    }
+    return BufferBase::UploadData(bufferOffset, data);
+}
+
 Span<std::byte> Buffer::GetMappedRangeImpl(size_t offset, size_t size) {
     // SAFETY: For mappable buffers, MTLBuffer::contents points at MTLBuffer::length valid bytes.
     Span<std::byte> wholeRange = DAWN_UNSAFE_BUFFERS(

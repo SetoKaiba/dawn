@@ -2640,7 +2640,8 @@
             {"value": 64, "name": "dawn allow undefined load store op", "tags": ["dawn", "native"]},
             {"value": 65, "name": "buffer map write extended usages", "tags": ["dawn"]},
             {"value": 66, "name": "shared buffer memory host pointer", "tags": ["dawn", "native"]},
-            {"value": 67, "name": "chromium experimental heterogeneous resource table", "tags": ["dawn"]}
+            {"value": 67, "name": "chromium experimental heterogeneous resource table", "tags": ["dawn"]},
+            {"value": 69, "name": "chromium experimental persistent map", "tags": ["dawn"]}
         ]
     },
     "filter mode": {

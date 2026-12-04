@@ -645,6 +645,7 @@ MaybeError Buffer::UploadData(uint64_t bufferOffset, Span<const std::byte> data)
 
     Device* device = ToBackend(GetDevice());
 
+    const bool isDirectWriteEligible = IsPersistentlyMapped() && mHostVisible && mHostCoherent;
     const bool isInUse = GetLastUsageSerial() > device->GetQueue()->GetCompletedCommandSerial();
 
     // Check if the buffer might have pending writes on the GPU. Even if the write workload has
@@ -654,7 +655,7 @@ MaybeError Buffer::UploadData(uint64_t bufferOffset, Span<const std::byte> data)
     const bool hasPendingWrites = !(GetInternalUsage() & wgpu::BufferUsage::MapWrite ||
                                     mLastWriteUsage == wgpu::BufferUsage::None);
 
-    if (isInUse || hasPendingWrites || !mHostVisible) {
+    if ((isInUse && !isDirectWriteEligible) || (hasPendingWrites && !isDirectWriteEligible) || !mHostVisible) {
         // Write to scratch buffer and copy into final destination buffer.
         return BufferBase::UploadData(bufferOffset, data);
     }
@@ -693,7 +694,8 @@ MaybeError Buffer::MapMemoryAndPerformOperation(size_t requestedOffset,
     const bool isMappable = GetInternalUsage() & kMappableBufferUsages;
 
     DAWN_ASSERT(mHostVisible);
-    DAWN_ASSERT(GetLastUsageSerial() <= device->GetQueue()->GetCompletedCommandSerial());
+    DAWN_ASSERT((IsPersistentlyMapped() && mHostCoherent) ||
+                GetLastUsageSerial() <= device->GetQueue()->GetCompletedCommandSerial());
 
     VkDeviceMemory deviceMemory = ToBackend(mMemoryAllocation.GetResourceHeap())->GetMemory();
     Span<std::byte> memory;

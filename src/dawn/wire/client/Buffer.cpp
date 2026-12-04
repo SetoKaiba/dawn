@@ -27,6 +27,8 @@
 
 #include "src/dawn/wire/client/Buffer.h"
 
+#include <algorithm>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <string>
@@ -173,6 +175,10 @@ class Buffer::MapAsyncEvent : public TrackedEvent {
                         break;
                     case MapRequestType::Write:
                         state->mappedState = MapState::MappedForWrite;
+                        if (mBuffer->mIsPersistentlyMapped) {
+                            mBuffer->GetClient()->RegisterPersistentlyMappedBuffer(mBuffer.Get());
+                            mBuffer->InitializeSnapshot();
+                        }
                         break;
                 }
             }
@@ -267,6 +273,24 @@ Buffer* Buffer::Create(Device* device, const BufferDescriptor* descriptor) {
         }
     });
 
+    const bool hasPersistentMap =
+        device->APIHasFeature(wgpu::FeatureName::ChromiumExperimentalPersistentMap);
+    const bool hasExtendedUsages =
+        device->APIHasFeature(wgpu::FeatureName::BufferMapExtendedUsages) ||
+        device->APIHasFeature(wgpu::FeatureName::BufferMapWriteExtendedUsages);
+    const bool hasMappable =
+        bool(descriptor->usage & (wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::MapRead));
+    const bool hasNonMappable =
+        bool(descriptor->usage & ~(wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::MapRead));
+    const bool isPersistentlyMapped =
+        hasPersistentMap && hasExtendedUsages && hasMappable && hasNonMappable;
+
+    buffer->mIsPersistentlyMapped = isPersistentlyMapped;
+    if (isPersistentlyMapped && descriptor->mappedAtCreation) {
+        wireClient->RegisterPersistentlyMappedBuffer(buffer.Get());
+        buffer->InitializeSnapshot();
+    }
+
     wireClient->SerializeCommand(
         std::move(cmd),
         // Extensions to replace fields skipped by skip_serialize.
@@ -318,6 +342,9 @@ Buffer::Buffer(const ObjectBaseParams& params,
       mDevice(device) {}
 
 void Buffer::DeleteThis() {
+    if (mIsPersistentlyMapped) {
+        GetClient()->UnregisterPersistentlyMappedBuffer(this);
+    }
     mState.Use([&](auto state) { FreeMappedData(state); });
     ObjectWithEventsBase::DeleteThis();
 }
@@ -424,7 +451,11 @@ void* Buffer::APIGetMappedRange(size_t offset, size_t size) {
             }
             return nullptr;
         }
-        return static_cast<void*>(state->GetMappedRange(offset, size).data());
+        Span<std::byte> range = state->GetMappedRange(offset, size);
+        if (range.data() != nullptr && mIsPersistentlyMapped) {
+            state->TrackWriteRange(offset, range.size());
+        }
+        return static_cast<void*>(range.data());
     });
 }
 
@@ -443,6 +474,10 @@ wgpu::Status Buffer::APIWriteMappedRange(size_t offset, Span<const std::byte> da
         if (dst.data() == nullptr) {
             return wgpu::Status::Error;
         }
+        if (mIsPersistentlyMapped && state->IsMappedForWriting()) {
+            state->TrackWriteRange(offset, dst.size());
+            state->AddForcedRange(offset, dst.size());
+        }
         dst.CopyFrom(data);
         return wgpu::Status::Success;
     });
@@ -460,6 +495,37 @@ wgpu::Status Buffer::APIReadMappedRange(size_t offset, Span<std::byte> data) {
 }
 
 void Buffer::APIUnmap() {
+    Client* client = GetClient();
+
+    if (mIsPersistentlyMapped) {
+        // Flush only modified and forced subranges rather than overwriting the entire server buffer
+        // with client staging memory (which would clobber untouched or GPU-written Storage ranges).
+        FlushModifiedMappedData();
+        client->UnregisterPersistentlyMappedBuffer(this);
+
+        mState.Use([&](auto state) {
+            if (state->IsMappedForWriting() && mDestructMemoryHandleOnUnmap) {
+                state->mappedData = {};
+                state->memoryHandle = nullptr;
+            }
+            state->mappedState = MapState::Unmapped;
+            state->mappedOffset = 0;
+            state->mappedSize = 0;
+            state->writeRanges.clear();
+            state->writeRanges.shrink_to_fit();
+            state->forcedRanges.clear();
+            state->forcedRanges.shrink_to_fit();
+        });
+
+        SetFutureStatus(wgpu::MapAsyncStatus::Aborted,
+                        "Buffer was unmapped before mapping was resolved.");
+
+        BufferUnmapCmd unmapCmd{};
+        unmapCmd.self = ToAPI(this);
+        client->SerializeCommand(std::move(unmapCmd));
+        return;
+    }
+
     // Invalidate the local pointer, and cancel all other in-flight requests that would
     // turn into errors anyway (you can't double map). This prevents race when the following
     // happens, where the application code would have unmapped a buffer but still receive a
@@ -468,9 +534,9 @@ void Buffer::APIUnmap() {
     //   - Server -> Client: Result of MapRequest1
     //   - Unmap locally on the client
     //   - Server -> Client: Result of MapRequest2
-    Client* client = GetClient();
-
-    BufferUpdateMappedDataCmd cmd{};
+    ObjectId bufferId = 0;
+    size_t flushOffset = 0;
+    size_t flushSize = 0;
     std::shared_ptr<MemoryTransferService::MemoryHandle> memoryHandle;
 
     mState.Use([&](auto state) {
@@ -479,9 +545,9 @@ void Buffer::APIUnmap() {
             // in-flight callbacks which may read the updated data.
             DAWN_ASSERT(state->memoryHandle != nullptr);
 
-            cmd.bufferId = GetWireHandle(client).id;
-            cmd.offset = state->mappedOffset;
-            cmd.size = state->mappedSize;
+            bufferId = GetWireHandle(client).id;
+            flushOffset = state->mappedOffset;
+            flushSize = state->mappedSize;
 
             memoryHandle = state->memoryHandle;
 
@@ -494,21 +560,50 @@ void Buffer::APIUnmap() {
             }
         }
 
-        // Free map access tokens
+        // Free map access tokens and any tracked persistent-write subranges
         state->mappedState = MapState::Unmapped;
         state->mappedOffset = 0;
         state->mappedSize = 0;
+        state->writeRanges.clear();
+        state->writeRanges.shrink_to_fit();
+        state->forcedRanges.clear();
+        state->forcedRanges.shrink_to_fit();
     });
 
     if (memoryHandle) {
-        client->SerializeCommand(std::move(cmd),
-                                 // Extensions to replace fields skipped by skip_serialize.
-                                 CommandExtension<&BufferUpdateMappedDataCmd::dataUpdateInfo>{
-                                     memoryHandle->GetSerializeDataUpdateSize(cmd.offset, cmd.size),
-                                     [&](Span<volatile std::byte> serializeBuffer) {
-                                         memoryHandle->SerializeDataUpdate(serializeBuffer,
-                                                                           cmd.offset, cmd.size);
-                                     }});
+        constexpr size_t kMaxSyncChunkSize = 4 * 1024 * 1024;
+        if (flushSize <= kMaxSyncChunkSize) {
+            BufferUpdateMappedDataCmd cmd{};
+            cmd.bufferId = bufferId;
+            cmd.offset = flushOffset;
+            cmd.size = flushSize;
+            client->SerializeCommand(
+                std::move(cmd),
+                CommandExtension<&BufferUpdateMappedDataCmd::dataUpdateInfo>{
+                    memoryHandle->GetSerializeDataUpdateSize(flushOffset, flushSize),
+                    [&](Span<volatile std::byte> serializeBuffer) {
+                        memoryHandle->SerializeDataUpdate(serializeBuffer, flushOffset, flushSize);
+                    }});
+        } else {
+            size_t sent = 0;
+            while (sent < flushSize) {
+                const size_t chunkOffset = flushOffset + sent;
+                const size_t chunkSize = std::min(kMaxSyncChunkSize, flushSize - sent);
+                BufferUpdateMappedDataCmd cmd{};
+                cmd.bufferId = bufferId;
+                cmd.offset = chunkOffset;
+                cmd.size = chunkSize;
+                client->SerializeCommand(
+                    std::move(cmd),
+                    CommandExtension<&BufferUpdateMappedDataCmd::dataUpdateInfo>{
+                        memoryHandle->GetSerializeDataUpdateSize(chunkOffset, chunkSize),
+                        [&](Span<volatile std::byte> serializeBuffer) {
+                            memoryHandle->SerializeDataUpdate(serializeBuffer, chunkOffset,
+                                                              chunkSize);
+                        }});
+                sent += chunkSize;
+            }
+        }
     }
 
     SetFutureStatus(wgpu::MapAsyncStatus::Aborted,
@@ -520,6 +615,10 @@ void Buffer::APIUnmap() {
 }
 
 void Buffer::APIDestroy() {
+    if (mIsPersistentlyMapped) {
+        GetClient()->UnregisterPersistentlyMappedBuffer(this);
+    }
+
     Client* client = GetClient();
 
     // Remove the current mapping and destroy MemoryHandle.
@@ -564,6 +663,10 @@ void Buffer::FreeMappedData(GuardedState& state) {
     state->mappedData = {};
     state->memoryHandle = nullptr;
     state->mappedState = MapState::Unmapped;
+    state->writeRanges.clear();
+    state->writeRanges.shrink_to_fit();
+    state->forcedRanges.clear();
+    state->forcedRanges.shrink_to_fit();
 }
 
 bool Buffer::State::IsMappedForReading() const {
@@ -605,8 +708,248 @@ Span<std::byte> Buffer::State::GetMappedRange(size_t offset, size_t size) const 
     return {};
 }
 
+void Buffer::State::TrackWriteRange(size_t reqOffset, size_t reqSize) {
+    if (reqSize == 0 || mappedData.empty() || reqOffset >= mappedData.size()) {
+        return;
+    }
+    const size_t mappedLimit = std::min(mappedOffset + mappedSize, mappedData.size());
+    size_t reqEnd = reqOffset + reqSize;
+    reqOffset = std::max(reqOffset & ~size_t(7), mappedOffset);
+    reqEnd = std::min((reqEnd + 7) & ~size_t(7), mappedLimit);
+    if (reqOffset >= reqEnd) {
+        return;
+    }
+
+    auto it = std::lower_bound(
+        writeRanges.begin(), writeRanges.end(), reqOffset,
+        [](const WriteRange& r, size_t off) { return r.offset + r.size <= off; });
+    if (it != writeRanges.end() && it->offset <= reqOffset && it->offset + it->size >= reqEnd) {
+        return;
+    }
+
+    size_t cur = reqOffset;
+    while (cur < reqEnd) {
+        if (it == writeRanges.end() || it->offset > cur) {
+            const size_t gapEnd = (it == writeRanges.end()) ? reqEnd : std::min(reqEnd, it->offset);
+            const size_t gapSize = gapEnd - cur;
+            WriteRange newRange;
+            newRange.offset = cur;
+            newRange.size = gapSize;
+            const std::byte* src = mappedData.data() + cur;
+            newRange.snapshot.assign(src, src + gapSize);
+            it = writeRanges.insert(it, std::move(newRange));
+            ++it;
+            cur = gapEnd;
+        } else {
+            cur = it->offset + it->size;
+            ++it;
+        }
+    }
+}
+
+void Buffer::State::AddForcedRange(size_t reqOffset, size_t reqSize) {
+    if (reqSize == 0 || mappedData.empty() || reqOffset >= mappedData.size()) {
+        return;
+    }
+    const size_t mappedLimit = std::min(mappedOffset + mappedSize, mappedData.size());
+    size_t reqEnd = std::min(reqOffset + reqSize, mappedLimit);
+    reqOffset = std::max(reqOffset, mappedOffset);
+    if (reqOffset >= reqEnd) {
+        return;
+    }
+
+    auto it = std::lower_bound(
+        forcedRanges.begin(), forcedRanges.end(), reqOffset,
+        [](const ForcedRange& r, size_t off) { return r.offset + r.size < off; });
+    if (it == forcedRanges.end() || it->offset > reqEnd) {
+        forcedRanges.insert(it, ForcedRange{reqOffset, reqEnd - reqOffset});
+        return;
+    }
+
+    size_t mergedStart = std::min(reqOffset, it->offset);
+    size_t mergedEnd = std::max(reqEnd, it->offset + it->size);
+    auto last = it + 1;
+    while (last != forcedRanges.end() && last->offset <= mergedEnd) {
+        mergedEnd = std::max(mergedEnd, last->offset + last->size);
+        ++last;
+    }
+    it->offset = mergedStart;
+    it->size = mergedEnd - mergedStart;
+    forcedRanges.erase(it + 1, last);
+}
+
 bool Buffer::State::PendingRequestIs(FutureID futureID) const {
     return pendingMapRequest && pendingMapRequest->futureID == futureID;
+}
+
+bool Buffer::IsPersistentlyMapped() const {
+    return mIsPersistentlyMapped;
+}
+
+void Buffer::InitializeSnapshot() {
+    mState.Use([&](auto state) {
+        state->writeRanges.clear();
+        state->forcedRanges.clear();
+    });
+}
+
+void Buffer::FlushModifiedMappedData() {
+    Client* client = GetClient();
+    mState.Use([&](auto state) {
+        if (!state->IsMappedForWriting() || state->memoryHandle == nullptr) {
+            return;
+        }
+
+        Span<std::byte> mapped = state->mappedData;
+        if (mapped.empty() || (state->writeRanges.empty() && state->forcedRanges.empty())) {
+            return;
+        }
+
+        const size_t totalBytes = mapped.size();
+        const size_t mappedStart = state->mappedOffset;
+        const size_t mappedEnd = state->mappedOffset + state->mappedSize;
+        if (mappedStart >= mappedEnd || mappedEnd > totalBytes) {
+            return;
+        }
+
+        constexpr size_t kCoarseBlockSize = 256;
+        constexpr size_t kMaxSyncChunkSize = 4 * 1024 * 1024;
+        const ObjectId bufferId = GetWireHandle(client).id;
+        auto memoryHandle = state->memoryHandle;
+
+        if (!state->forcedRanges.empty()) {
+            const uint8_t* mappedBytes = reinterpret_cast<const uint8_t*>(mapped.data());
+            for (const ForcedRange& forced : state->forcedRanges) {
+                if (forced.size == 0 || forced.offset < mappedStart ||
+                    forced.offset + forced.size > mappedEnd) {
+                    continue;
+                }
+                const size_t forcedEnd = forced.offset + forced.size;
+                auto wit = std::lower_bound(
+                    state->writeRanges.begin(), state->writeRanges.end(), forced.offset,
+                    [](const WriteRange& r, size_t off) { return r.offset + r.size <= off; });
+                for (; wit != state->writeRanges.end() && wit->offset < forcedEnd; ++wit) {
+                    if (wit->snapshot.size() != wit->size) {
+                        continue;
+                    }
+                    const size_t copyStart = std::max(forced.offset, wit->offset);
+                    const size_t copyEnd = std::min(forcedEnd, wit->offset + wit->size);
+                    if (copyStart < copyEnd) {
+                        std::memcpy(reinterpret_cast<uint8_t*>(wit->snapshot.data()) +
+                                        (copyStart - wit->offset),
+                                    mappedBytes + copyStart, copyEnd - copyStart);
+                    }
+                }
+
+                size_t sent = 0;
+                while (sent < forced.size) {
+                    const size_t syncOffset = forced.offset + sent;
+                    const size_t chunkSize = std::min(kMaxSyncChunkSize, forced.size - sent);
+                    BufferUpdateMappedDataCmd cmd{};
+                    cmd.bufferId = bufferId;
+                    cmd.offset = syncOffset;
+                    cmd.size = chunkSize;
+                    client->SerializeCommand(
+                        std::move(cmd),
+                        CommandExtension<&BufferUpdateMappedDataCmd::dataUpdateInfo>{
+                            memoryHandle->GetSerializeDataUpdateSize(syncOffset, chunkSize),
+                            [&](Span<volatile std::byte> serializeBuffer) {
+                                memoryHandle->SerializeDataUpdate(serializeBuffer, syncOffset,
+                                                                  chunkSize);
+                            }});
+                    sent += chunkSize;
+                }
+            }
+            state->forcedRanges.clear();
+        }
+
+        for (WriteRange& range : state->writeRanges) {
+            const size_t rangeStart = range.offset;
+            const size_t len = range.size;
+            if (len == 0 || rangeStart < mappedStart || rangeStart + len > mappedEnd ||
+                range.snapshot.size() != len) {
+                continue;
+            }
+
+            const uint8_t* cur = reinterpret_cast<const uint8_t*>(mapped.data()) + rangeStart;
+            uint8_t* snap = reinterpret_cast<uint8_t*>(range.snapshot.data());
+
+            auto emitDirtySpan = [&](size_t relStart, size_t relEnd) {
+                size_t pos = relStart;
+                while (pos < relEnd) {
+                    const size_t chunkSize = std::min(kMaxSyncChunkSize, relEnd - pos);
+                    std::memcpy(snap + pos, cur + pos, chunkSize);
+                    const size_t syncOffset = rangeStart + pos;
+
+                    BufferUpdateMappedDataCmd cmd{};
+                    cmd.bufferId = bufferId;
+                    cmd.offset = syncOffset;
+                    cmd.size = chunkSize;
+                    client->SerializeCommand(
+                        std::move(cmd),
+                        CommandExtension<&BufferUpdateMappedDataCmd::dataUpdateInfo>{
+                            memoryHandle->GetSerializeDataUpdateSize(syncOffset, chunkSize),
+                            [&](Span<volatile std::byte> serializeBuffer) {
+                                memoryHandle->SerializeDataUpdate(serializeBuffer, syncOffset,
+                                                                  chunkSize);
+                            }});
+                    pos += chunkSize;
+                }
+            };
+
+            bool inRun = false;
+            size_t runStart = 0;
+            size_t runEnd = 0;
+
+            for (size_t blockOffset = 0; blockOffset < len; blockOffset += kCoarseBlockSize) {
+                const size_t blockLen = std::min(kCoarseBlockSize, len - blockOffset);
+                if (std::memcmp(cur + blockOffset, snap + blockOffset, blockLen) == 0) {
+                    if (inRun) {
+                        emitDirtySpan(runStart, runEnd);
+                        inRun = false;
+                    }
+                    continue;
+                }
+
+                size_t blockFirstDiff = blockLen;
+                size_t blockLastDiffEnd = 0;
+                size_t w = 0;
+                for (; w + 8 <= blockLen; w += 8) {
+                    uint64_t a = 0;
+                    uint64_t b = 0;
+                    std::memcpy(&a, cur + blockOffset + w, 8);
+                    std::memcpy(&b, snap + blockOffset + w, 8);
+                    if (a != b) {
+                        if (blockFirstDiff == blockLen) {
+                            blockFirstDiff = w;
+                        }
+                        blockLastDiffEnd = w + 8;
+                    }
+                }
+                if (w < blockLen) {
+                    if (std::memcmp(cur + blockOffset + w, snap + blockOffset + w,
+                                    blockLen - w) != 0) {
+                        if (blockFirstDiff == blockLen) {
+                            blockFirstDiff = w;
+                        }
+                        blockLastDiffEnd = blockLen;
+                    }
+                }
+
+                if (blockFirstDiff < blockLen) {
+                    if (!inRun) {
+                        runStart = blockOffset + blockFirstDiff;
+                        inRun = true;
+                    }
+                    runEnd = blockOffset + blockLastDiffEnd;
+                }
+            }
+
+            if (inRun) {
+                emitDirtySpan(runStart, runEnd);
+            }
+        }
+    });
 }
 
 }  // namespace dawn::wire::client

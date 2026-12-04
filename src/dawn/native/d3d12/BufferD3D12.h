@@ -73,6 +73,8 @@ class Buffer final : public BufferBase {
     MaybeError SynchronizeBufferBeforeMapping();
     MaybeError SynchronizeBufferBeforeUseOnGPU();
 
+    MaybeError UploadData(uint64_t bufferOffset, Span<const std::byte> data) override;
+
     // Dawn API
     void SetLabelImpl() override;
 
