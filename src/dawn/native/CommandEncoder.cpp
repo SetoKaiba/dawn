@@ -1081,6 +1081,17 @@ MaybeValError ValidateComputePassDescriptor(const DeviceBase* device,
         return {};
     }
 
+    UnpackedPtr<ComputePassDescriptor> unpacked;
+    DAWN_TRY_ASSIGN(unpacked, ValidateAndUnpack(descriptor));
+
+    if (auto* concurrentExt = unpacked.Get<ComputePassDescriptorConcurrentDispatches>()) {
+        DAWN_INVALID_IF(
+            concurrentExt->concurrentDispatches &&
+                !device->HasFeature(Feature::ChromiumExperimentalConcurrentExecution),
+            "ComputePassDescriptorConcurrentDispatches requires the %s feature enabled.",
+            wgpu::FeatureName::ChromiumExperimentalConcurrentExecution);
+    }
+
     if (descriptor->timestampWrites != nullptr) {
         DAWN_TRY_CONTEXT(ValidatePassTimestampWrites(device, descriptor->timestampWrites),
                          "validating timestampWrites.");
@@ -1415,6 +1426,11 @@ Ref<ComputePassEncoder> CommandEncoder::BeginComputePass(const ComputePassDescri
 
             if (descriptor == nullptr) {
                 return {};
+            }
+
+            UnpackedPtr<ComputePassDescriptor> unpacked = Unpack(descriptor);
+            if (auto* concurrentExt = unpacked.Get<ComputePassDescriptorConcurrentDispatches>()) {
+                cmd->concurrentDispatches = concurrentExt->concurrentDispatches;
             }
 
             if (!descriptor->label.IsUndefined()) {
@@ -2480,6 +2496,27 @@ void CommandEncoder::APISetBufferUsage(ResourceTableBase* table,
             return {};
         },
         "encoding %s.SetBufferUsage(%s, %s, %s).", this, table, buffer, usage);
+}
+
+void CommandEncoder::APIMemoryBarrier() {
+    mEncodingContext.TryEncode(
+        this,
+        [&](CommandAllocator* allocator) -> MaybeValError {
+            if (GetDevice()->IsValidationEnabled()) {
+                DAWN_INVALID_IF(
+                    !GetDevice()->HasFeature(Feature::ChromiumExperimentalConcurrentExecution) &&
+                        !GetDevice()->HasFeature(
+                            Feature::ChromiumExperimentalHeterogeneousResourceTable),
+                    "memoryBarrier requires the %s or %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalConcurrentExecution,
+                    wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+            }
+
+            allocator->Allocate<CommandEncoderMemoryBarrierCmd>(
+                Command::CommandEncoderMemoryBarrier);
+            return {};
+        },
+        "encoding %s.MemoryBarrier().", this);
 }
 
 CommandBufferBase* CommandEncoder::APIFinish(const CommandBufferDescriptor* descriptor) {

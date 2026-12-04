@@ -734,6 +734,8 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         // bindings via VK_EXT_mutable_descriptor_type, VK_EXT_descriptor_buffer or descriptor
         // heaps.
     }
+
+    EnableFeature(Feature::ChromiumExperimentalConcurrentExecution);
 }
 
 MaybeError PhysicalDevice::InitializeSupportedLimitsImpl(CombinedLimits* limits) {

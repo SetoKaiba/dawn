@@ -1016,6 +1016,10 @@
                     {"name": "buffer", "type": "buffer"},
                     {"name": "usage", "type": "resource table usage"}
                 ]
+            },
+            {
+                "name": "memory barrier",
+                "tags": ["dawn"]
             }
         ]
     },
@@ -1100,6 +1104,15 @@
             {"value": 1, "name": "error"},
             {"value": 2, "name": "warning"},
             {"value": 3, "name": "info"}
+        ]
+    },
+    "compute pass descriptor concurrent dispatches": {
+        "category": "structure",
+        "tags": ["dawn"],
+        "chained": "in",
+        "chain roots": ["compute pass descriptor"],
+        "members": [
+            {"name": "concurrent dispatches", "type": "bool", "default": "false"}
         ]
     },
     "compute pass descriptor": {
@@ -1210,6 +1223,10 @@
                     {"name": "buffer", "type": "buffer"},
                     {"name": "usage", "type": "resource table usage"}
                 ]
+            },
+            {
+                "name": "memory barrier",
+                "tags": ["dawn"]
             }
         ]
     },
@@ -2641,6 +2658,7 @@
             {"value": 65, "name": "buffer map write extended usages", "tags": ["dawn"]},
             {"value": 66, "name": "shared buffer memory host pointer", "tags": ["dawn", "native"]},
             {"value": 67, "name": "chromium experimental heterogeneous resource table", "tags": ["dawn"]},
+            {"value": 68, "name": "chromium experimental concurrent execution", "tags": ["dawn"]},
             {"value": 69, "name": "chromium experimental persistent map", "tags": ["dawn"]}
         ]
     },
@@ -4301,7 +4319,8 @@
             {"value": 83, "name": "dawn shader source SPIRV", "tags": ["dawn"]},
             {"value": 84, "name": "shared buffer memory host pointer descriptor", "tags": ["dawn", "native"]},
             {"value": 85, "name": "request adapter options vulkan UUIDs", "tags": ["dawn", "native"]},
-            {"value": 86, "name": "adapter properties vulkan UUIDs", "tags": ["dawn", "native"]}
+            {"value": 86, "name": "adapter properties vulkan UUIDs", "tags": ["dawn", "native"]},
+            {"value": 87, "name": "compute pass descriptor concurrent dispatches", "tags": ["dawn"]}
         ]
     },
     "texture": {

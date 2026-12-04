@@ -3730,9 +3730,10 @@ TEST_P(HeterogeneousResourceTableTests, SetResourceUsageTransitionsAndRenderPass
         pass.DispatchWorkgroups(1);
 
         // Dispatch 3: texA = WritableUnsynchronized, texB = WritableUnsynchronized
-        // (texB usage transition flushes/syncs the encoder so texA's 33u write is visible).
+        // (reads texA=33u from storage slot 1 after MemoryBarrier, writes texB=133u).
         pass.SetResourceUsage(table, texA, wgpu::ResourceTableUsage::WritableUnsynchronized);
         pass.SetResourceUsage(table, texB, wgpu::ResourceTableUsage::WritableUnsynchronized);
+        pass.MemoryBarrier();
         mode = 3u;
         pass.SetImmediates(0, &mode, sizeof(mode));
         pass.DispatchWorkgroups(1);
@@ -4002,8 +4003,7 @@ TEST_P(HeterogeneousResourceTableTests, StorageBufferConvertsFromAndUsageTransit
                 bufferStore(a_rw, 0u, oldA + 444u);  // 555
                 bufferStore(b_rw, 0u, 777u);
             } else if (mode == 2u) {
-                // bufA is Writable (triggers auto-barrier) and bufB is WritableUnsynchronized:
-                // read BOTH via storage_buffer<read>!
+                // Both bufA and bufB are WritableUnsynchronized: read BOTH via storage_buffer<read>!
                 let a_ro = getResource<storage_buffer<read>>(0u);
                 let b_ro = getResource<storage_buffer<read>>(1u);
                 outData[base + 3u] = bufferLoad(a_ro, 0u) + bufferLoad(b_ro, 0u);  // 1332
@@ -4031,7 +4031,9 @@ TEST_P(HeterogeneousResourceTableTests, StorageBufferConvertsFromAndUsageTransit
     pass.SetImmediates(0, &mode, sizeof(mode));
     pass.DispatchWorkgroups(1);
 
-    // Mode 2: bufA remains Writable (auto-barrier syncs both buffers) and bufB is WritableUnsynchronized.
+    // Mode 2: toggle bufA Writable -> WritableUnsynchronized + MemoryBarrier, read via <read>.
+    pass.SetBufferUsage(table, bufA, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    pass.MemoryBarrier();
     mode = 2u;
     pass.SetImmediates(0, &mode, sizeof(mode));
     pass.DispatchWorkgroups(1);
@@ -4050,7 +4052,7 @@ TEST_P(HeterogeneousResourceTableTests, StorageBufferConvertsFromAndUsageTransit
     const std::array<uint32_t, 16> expectedOut = {
         1u, 0u, 1u, 0u,     // mode 0: ReadOnly, ReadOnly
         1u, 1u, 1u, 1u,     // mode 1: Writable, WritableUnsynchronized (ConvertsFrom!)
-        1u, 1u, 1u, 1332u,  // mode 2: Writable + WritableUnsynchronized, read via storage_buffer<read>
+        1u, 1u, 1u, 1332u,  // mode 2: both WritableUnsynchronized, read via storage_buffer<read>
         0u, 0u, 1u, 0u,     // mode 3: None, ReadOnly
     };
     EXPECT_BUFFER_U32_RANGE_EQ(expectedOut.data(), outBuf, 0, expectedOut.size());
@@ -4211,6 +4213,158 @@ TEST_P(HeterogeneousResourceTableTests, StorageBufferAtomics) {
         2080u, 9360u, 194u, 17u, 0xFFFFFF00u, 0x0000FFFFu, 7u, 777u, 42u, 99u, 99u, 777u,
     };
     EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), atomicBuf, 0, expected.size());
+}
+
+// Test CommandEncoder::MemoryBarrier() across ComputePass -> ComputePass -> RenderPass (Vertex
+// reads WritableUnsynchronized buffer via ConvertsFrom, Fragment uses discard + read_write store)
+// -> CopyBufferToBuffer.
+TEST_P(HeterogeneousResourceTableTests, CommandEncoderMemoryBarrierInterPassAndRenderPass) {
+    wgpu::BufferDescriptor bufDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = 16,
+    };
+    wgpu::Buffer bufA = device.CreateBuffer(&bufDesc);
+    wgpu::Buffer bufB = device.CreateBuffer(&bufDesc);
+    wgpu::Buffer bufC = device.CreateBuffer(&bufDesc);
+    wgpu::BufferDescriptor copyDesc{
+        .usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc,
+        .size = 16,
+    };
+    wgpu::Buffer copyBuf = device.CreateBuffer(&copyDesc);
+
+    wgpu::TextureDescriptor rtDesc{
+        .usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopySrc,
+        .size = {2, 1},
+        .format = wgpu::TextureFormat::R32Uint,
+    };
+    wgpu::Texture rtTex = device.CreateTexture(&rtDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 3};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource rA{.buffer = bufA};
+    wgpu::BindingResource rB{.buffer = bufB};
+    wgpu::BindingResource rC{.buffer = bufC};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &rA));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &rB));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(2, &rC));
+    table.SetBufferUsage(bufA, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    table.SetBufferUsage(bufB, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    table.SetBufferUsage(bufC, wgpu::ResourceTableUsage::WritableUnsynchronized);
+
+    wgpu::ComputePipelineDescriptor cs1Desc;
+    cs1Desc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @compute @workgroup_size(1) fn main() {
+            let a = getResource<storage_buffer<read_write>>(0u);
+            bufferStore4(a, 0u, vec4u(10u, 20u, 30u, 40u));
+        }
+    )");
+    wgpu::ComputePipeline cs1 = device.CreateComputePipeline(&cs1Desc);
+
+    wgpu::ComputePipelineDescriptor cs2Desc;
+    cs2Desc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @compute @workgroup_size(1) fn main() {
+            let a = getResource<storage_buffer<read>>(0u);
+            let b = getResource<storage_buffer<read_write>>(1u);
+            let v = bufferLoad4(a, 0u);
+            bufferStore4(b, 0u, v + vec4u(1u, 2u, 3u, 4u));
+        }
+    )");
+    wgpu::ComputePipeline cs2 = device.CreateComputePipeline(&cs2Desc);
+
+    wgpu::ShaderModule renderModule = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        struct VsOut {
+            @builtin(position) pos : vec4f,
+            @location(0) @interpolate(flat) vsVal : u32,
+        };
+
+        @vertex fn vs(@builtin(vertex_index) vid : u32) -> VsOut {
+            // Read WritableUnsynchronized bufB from Vertex shader via ConvertsFrom!
+            let b = getResource<storage_buffer<read>>(1u);
+            let v = bufferLoad(b, 0u) + bufferLoad(b, 4u);  // 11 + 22 = 33
+            var positions = array<vec2f, 3>(
+                vec2f(-1.0, -1.0),
+                vec2f(3.0, -1.0),
+                vec2f(-1.0, 3.0),
+            );
+            var out : VsOut;
+            out.pos = vec4f(positions[vid], 0.0, 1.0);
+            out.vsVal = v;
+            return out;
+        }
+
+        @fragment fn fs(in : VsOut) -> @location(0) u32 {
+            let b = getResource<storage_buffer<read>>(1u);
+            let c = getResource<storage_buffer<read_write>>(2u);
+            if (in.pos.x >= 1.0) {
+                discard;
+            }
+            let z = bufferLoad(b, 8u);   // 33
+            let w = bufferLoad(b, 12u);  // 44
+            bufferStore4(c, 0u, vec4u(in.vsVal, z, w, in.vsVal + z + w));
+            return 99u;
+        }
+    )");
+    utils::ComboRenderPipelineDescriptor rpDesc;
+    rpDesc.vertex.module = renderModule;
+    rpDesc.cFragment.module = renderModule;
+    rpDesc.cFragment.targetCount = 1;
+    rpDesc.cTargets[0].format = wgpu::TextureFormat::R32Uint;
+    wgpu::RenderPipeline renderPipeline = device.CreateRenderPipeline(&rpDesc);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    // Pass 1: write bufA
+    {
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(cs1);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+    }
+    encoder.MemoryBarrier();
+    // Pass 2: read bufA, write bufB
+    {
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(cs2);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+    }
+    encoder.MemoryBarrier();
+    // Pass 3: RenderPass reads bufB (Vertex+Fragment) & writes bufC (Fragment with discard)
+    {
+        wgpu::RenderPassColorAttachment colorAttachment{
+            .view = rtTex.CreateView(),
+            .loadOp = wgpu::LoadOp::Clear,
+            .storeOp = wgpu::StoreOp::Store,
+            .clearValue = {.r = 5.0, .g = 0.0, .b = 0.0, .a = 0.0},
+        };
+        wgpu::RenderPassDescriptor rpInfo{
+            .colorAttachmentCount = 1,
+            .colorAttachments = &colorAttachment,
+        };
+        wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&rpInfo);
+        pass.SetResourceTable(table);
+        pass.SetPipeline(renderPipeline);
+        pass.Draw(3);
+        pass.End();
+    }
+    encoder.MemoryBarrier();
+    encoder.CopyBufferToBuffer(bufC, 0, copyBuf, 0, 16);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 4> expectedB = {11u, 22u, 33u, 44u};
+    const std::array<uint32_t, 4> expectedC = {33u, 33u, 44u, 110u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedB.data(), bufB, 0, expectedB.size());
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedC.data(), bufC, 0, expectedC.size());
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedC.data(), copyBuf, 0, expectedC.size());
+    EXPECT_PIXEL_U32_EQ(99u, rtTex, 0, 0);
+    EXPECT_PIXEL_U32_EQ(5u, rtTex, 1, 0);
 }
 
 // Test buffer.Destroy() auto-hiding and BindGroup writable buffer auto-hiding / unhiding.
@@ -4396,6 +4550,1067 @@ TEST_P(ResourceTableBindGroupRebindTests, RebindNonZeroGroupPreservesGroup0) {
 DAWN_INSTANTIATE_TEST(ResourceTableBindGroupRebindTests,
                       MetalBackend(),
                       MetalBackend({"metal_use_argument_buffers"}));
+
+class ConcurrentComputePassTests : public DawnTest {
+  protected:
+    void SetUp() override {
+        DawnTest::SetUp();
+        DAWN_TEST_UNSUPPORTED_IF(
+            !SupportsFeatures({wgpu::FeatureName::ChromiumExperimentalConcurrentExecution,
+                               wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable}));
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        std::vector<wgpu::FeatureName> features;
+        if (SupportsFeatures({wgpu::FeatureName::ChromiumExperimentalConcurrentExecution})) {
+            features.push_back(wgpu::FeatureName::ChromiumExperimentalConcurrentExecution);
+        }
+        if (SupportsFeatures({wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable})) {
+            features.push_back(wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+        }
+        return features;
+    }
+
+    wgpu::TextureView CreateSampledView(const wgpu::Texture& texture) {
+        wgpu::TextureViewDescriptor desc;
+        desc.usage = wgpu::TextureUsage::TextureBinding;
+        return texture.CreateView(&desc);
+    }
+
+    wgpu::TextureView CreateStorageView(const wgpu::Texture& texture) {
+        wgpu::TextureViewDescriptor desc;
+        desc.usage = wgpu::TextureUsage::StorageBinding;
+        return texture.CreateView(&desc);
+    }
+};
+
+// Verify sequential RAW/WAW/WAR storage-buffer dependencies inside a single concurrent compute
+// pass using explicit MemoryBarrier().
+TEST_P(ConcurrentComputePassTests, StorageBufferChainWithMemoryBarrier) {
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read_write> data : array<u32, 64>;
+        var<workgroup> prevVals : array<u32, 64>;
+
+        @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let idx = gid.x;
+            prevVals[idx] = data[idx];
+            workgroupBarrier();
+            let prev = prevVals[(idx + 63u) & 63u];
+            data[idx] = prev + idx + 1u;
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    std::array<uint32_t, 64> initial{};
+    for (uint32_t i = 0; i < 64; ++i) {
+        initial[i] = i + 1u;
+    }
+    wgpu::Buffer buf = utils::CreateBufferFromData(
+        device, initial.data(), sizeof(initial),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+    wgpu::BindGroup bg = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, buf}});
+
+    constexpr uint32_t kSteps = 16;
+    std::array<uint32_t, 64> expected = initial;
+    for (uint32_t s = 0; s < kSteps; ++s) {
+        std::array<uint32_t, 64> next{};
+        for (uint32_t i = 0; i < 64; ++i) {
+            next[i] = expected[(i + 63u) & 63u] + i + 1u;
+        }
+        expected = next;
+    }
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::ComputePassDescriptor passDesc;
+    passDesc.nextInChain = &concurrentExt;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bg);
+    for (uint32_t s = 0; s < kSteps; ++s) {
+        if (s > 0) {
+            pass.MemoryBarrier();
+        }
+        pass.DispatchWorkgroups(1);
+    }
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), buf, 0, expected.size());
+}
+
+// Verify 6 back-to-back DispatchWorkgroupsIndirect calls writing disjoint tiles of an RW
+// heterogeneous ResourceTable texture in ONE concurrent compute pass (zero barriers between
+// disjoint buckets), followed by an explicit in-pass MemoryBarrier() and a sampled readback
+// compute dispatch in the SAME pass.
+TEST_P(ConcurrentComputePassTests, HeterogeneousResourceTableDisjointIndirectAndMemoryBarrier) {
+    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("metal_use_argument_buffers"));
+    constexpr uint32_t kBuckets = 6;
+    constexpr uint32_t kWidth = 48;
+    constexpr uint32_t kHeight = 8;
+
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding |
+                 wgpu::TextureUsage::CopySrc,
+        .size = {kWidth, kHeight},
+        .format = wgpu::TextureFormat::RGBA32Float,
+    };
+    wgpu::Texture tex = device.CreateTexture(&tDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource sampledRes{.textureView = CreateSampledView(tex)};
+    wgpu::BindingResource storageRes{.textureView = CreateStorageView(tex)};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &sampledRes));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &storageRes));
+
+    // Writer shader: each bucket writes an 8x8 tile at x in [bucket*8, (bucket+1)*8)
+    wgpu::ShaderModule writerModule = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<uniform> bucketId : u32;
+
+        @compute @workgroup_size(8, 8)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let dst = getResource<texture_storage_2d<f32, write>>(1);
+            let x = bucketId * 8u + gid.x;
+            let y = gid.y;
+            let val = f32((bucketId + 1u) * 100u + y * 8u + gid.x);
+            textureStore(dst, vec2u(x, y), vec4f(val, f32(bucketId), 1.0, 1.0));
+        }
+    )");
+
+    // Reader shader: samples the same texture via slot 0 and sums each bucket's 8x8 tile.
+    wgpu::ShaderModule readerModule = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> bucketSums : array<u32, 6>;
+
+        @compute @workgroup_size(6)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let b = gid.x;
+            let src = getResource<texture_2d<f32>>(0);
+            var sum = 0u;
+            for (var y = 0u; y < 8u; y++) {
+                for (var x = 0u; x < 8u; x++) {
+                    let v = textureLoad(src, vec2u(b * 8u + x, y), 0);
+                    sum += u32(v.x + 0.5);
+                }
+            }
+            bucketSums[b] = sum;
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor writerDesc;
+    writerDesc.compute.module = writerModule;
+    wgpu::ComputePipeline writerPipeline = device.CreateComputePipeline(&writerDesc);
+
+    wgpu::ComputePipelineDescriptor readerDesc;
+    readerDesc.compute.module = readerModule;
+    wgpu::ComputePipeline readerPipeline = device.CreateComputePipeline(&readerDesc);
+
+    // 6 indirect dispatch commands (each 1x1x1 workgroup), packed at 16-byte stride
+    std::array<uint32_t, kBuckets * 4> indirectData{};
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        indirectData[b * 4 + 0] = 1u;
+        indirectData[b * 4 + 1] = 1u;
+        indirectData[b * 4 + 2] = 1u;
+        indirectData[b * 4 + 3] = 0u;
+    }
+    wgpu::Buffer indirectBuf = utils::CreateBufferFromData(
+        device, indirectData.data(), sizeof(indirectData), wgpu::BufferUsage::Indirect);
+
+    std::array<wgpu::Buffer, kBuckets> bucketUbos;
+    std::array<wgpu::BindGroup, kBuckets> bucketBgs;
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        bucketUbos[b] =
+            utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {uint32_t{b}});
+        bucketBgs[b] = utils::MakeBindGroup(device, writerPipeline.GetBindGroupLayout(0),
+                                            {{0, bucketUbos[b]}});
+    }
+
+    wgpu::BufferDescriptor sumDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * kBuckets,
+    };
+    wgpu::Buffer sumBuf = device.CreateBuffer(&sumDesc);
+    wgpu::BindGroup readerBg =
+        utils::MakeBindGroup(device, readerPipeline.GetBindGroupLayout(0), {{0, sumBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    encoder.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::WritableUnsynchronized);
+
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::ComputePassDescriptor passDesc;
+    passDesc.nextInChain = &concurrentExt;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+    pass.SetResourceTable(table);
+    pass.SetPipeline(writerPipeline);
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        pass.SetBindGroup(0, bucketBgs[b]);
+        pass.DispatchWorkgroupsIndirect(indirectBuf, static_cast<uint64_t>(b) * 16u);
+    }
+
+    // Explicit barrier and transition to ReadOnly before reading all 6 tiles via sampled slot 0.
+    pass.MemoryBarrier();
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::ReadOnly);
+    pass.SetPipeline(readerPipeline);
+    pass.SetBindGroup(0, readerBg);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+
+    encoder.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::ReadOnly);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, kBuckets> expectedSums{};
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        uint32_t sum = 0;
+        for (uint32_t i = 0; i < 64; ++i) {
+            sum += (b + 1u) * 100u + i;
+        }
+        expectedSums[b] = sum;
+    }
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedSums.data(), sumBuf, 0, expectedSums.size());
+}
+
+// Verify cross-pass sync into a concurrent compute pass followed by in-pass MemoryBarrier().
+TEST_P(ConcurrentComputePassTests, CrossPassSyncWithConcurrentPass) {
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read_write> data : array<u32, 4>;
+
+        @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) gid : vec3u) {
+            data[gid.x] = data[gid.x] * 2u + 1u;
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    std::array<uint32_t, 4> init{1u, 2u, 3u, 4u};
+    wgpu::Buffer buf = utils::CreateBufferFromData(
+        device, init.data(), sizeof(init),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+    wgpu::BindGroup bg = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, buf}});
+
+    wgpu::Buffer indBuf = utils::CreateBufferFromData(
+        device, wgpu::BufferUsage::Indirect, {1u, 1u, 1u, 0u, 1u, 1u, 1u, 0u});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    // Pass 1 (serial): x -> 2x + 1  => {3, 5, 7, 9}
+    {
+        wgpu::ComputePassEncoder pass1 = encoder.BeginComputePass();
+        pass1.SetPipeline(pipeline);
+        pass1.SetBindGroup(0, bg);
+        pass1.DispatchWorkgroups(1);
+        pass1.End();
+    }
+    // Pass 2 (concurrent): two indirect waves with MemoryBarrier() => {7, 11, 15, 19} -> {15, 23, 31, 39}
+    {
+        wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+        concurrentExt.concurrentDispatches = true;
+        wgpu::ComputePassDescriptor passDesc;
+        passDesc.nextInChain = &concurrentExt;
+        wgpu::ComputePassEncoder pass2 = encoder.BeginComputePass(&passDesc);
+        pass2.SetPipeline(pipeline);
+        pass2.SetBindGroup(0, bg);
+        pass2.DispatchWorkgroupsIndirect(indBuf, 0);
+        pass2.MemoryBarrier();
+        pass2.DispatchWorkgroupsIndirect(indBuf, 16);
+        pass2.End();
+    }
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, 4> expected{15u, 23u, 31u, 39u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), buf, 0, expected.size());
+}
+
+// Adversarial test for Bug 1A: a texture present in ResourceTable is ALSO bound as a writable
+// BindGroup storage texture across 4 dispatches in ONE concurrent compute pass. Verify no
+// per-dispatch pass splitting occurs, data is written cleanly, and a subsequent pass unhides
+// the texture in ResourceTable so sampled reads see the written values.
+TEST_P(ConcurrentComputePassTests, BindGroupWritableTextureInResourceTableSinglePass) {
+    wgpu::TextureDescriptor texDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding |
+                 wgpu::TextureUsage::CopyDst,
+        .size = {4, 1, 1},
+        .format = wgpu::TextureFormat::R32Uint,
+    };
+    wgpu::Texture tex = device.CreateTexture(&texDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc;
+    tableDesc.size = 1;
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::TextureViewDescriptor sampledViewDesc{.usage = wgpu::TextureUsage::TextureBinding};
+    wgpu::BindingResource sampledRes{.textureView = tex.CreateView(&sampledViewDesc)};
+    ASSERT_EQ(wgpu::Status::Success, table.Update(0, &sampledRes));
+
+    wgpu::ComputePipelineDescriptor writeDesc;
+    writeDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<uniform> slotIdx : u32;
+        @group(0) @binding(1) var dstTex : texture_storage_2d<r32uint, write>;
+
+        @compute @workgroup_size(1) fn main() {
+            // Reference resource table so pipeline layout uses it while writing dstTex via BindGroup.
+            let _has = hasResource<texture_2d<u32>>(0u);
+            let bonus = select(0u, 1000u, _has);
+            textureStore(dstTex, vec2u(slotIdx, 0u), vec4u((slotIdx + 1u) * 11u + bonus, 0u, 0u, 0u));
+        }
+    )");
+    wgpu::ComputePipeline writePipe = device.CreateComputePipeline(&writeDesc);
+
+    wgpu::ComputePipelineDescriptor readDesc;
+    readDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> outVals : array<u32, 4>;
+
+        @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let t = getResource<texture_2d<u32>>(0u);
+            outVals[gid.x] = textureLoad(t, vec2u(gid.x, 0u), 0).x;
+        }
+    )");
+    wgpu::ComputePipeline readPipe = device.CreateComputePipeline(&readDesc);
+
+    wgpu::TextureViewDescriptor storageViewDesc{.usage = wgpu::TextureUsage::StorageBinding};
+    wgpu::TextureView storageView = tex.CreateView(&storageViewDesc);
+
+    std::array<wgpu::Buffer, 4> ubos;
+    std::array<wgpu::BindGroup, 4> writeBgs;
+    for (uint32_t i = 0; i < 4; ++i) {
+        ubos[i] = utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {i});
+        writeBgs[i] = utils::MakeBindGroup(device, writePipe.GetBindGroupLayout(0),
+                                           {{0, ubos[i]}, {1, storageView}});
+    }
+
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 4,
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+    wgpu::BindGroup readBg =
+        utils::MakeBindGroup(device, readPipe.GetBindGroupLayout(0), {{0, outBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    // Pass 1 (concurrent): 4 dispatches with tex writable in BindGroup AND present in ResourceTable.
+    // Because tex is writable in BindGroup, it MUST be hidden in ResourceTable (bonus == 0).
+    {
+        wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+        concurrentExt.concurrentDispatches = true;
+        wgpu::ComputePassDescriptor passDesc;
+        passDesc.nextInChain = &concurrentExt;
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+        pass.SetResourceTable(table);
+        pass.SetPipeline(writePipe);
+        for (uint32_t i = 0; i < 4; ++i) {
+            pass.SetBindGroup(0, writeBgs[i]);
+            pass.DispatchWorkgroups(1);
+        }
+        pass.End();
+    }
+    // Pass 2 (concurrent): tex is no longer writable in BindGroup -> MUST unhide in ResourceTable!
+    {
+        wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+        concurrentExt.concurrentDispatches = true;
+        wgpu::ComputePassDescriptor passDesc;
+        passDesc.nextInChain = &concurrentExt;
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+        pass.SetResourceTable(table);
+        pass.SetPipeline(readPipe);
+        pass.SetBindGroup(0, readBg);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+    }
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, 4> expected{11u, 22u, 33u, 44u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outBuf, 0, expected.size());
+}
+
+// Adversarial test for Bug 1B: pass-level SetResourceUsage before Dispatch 0 + redundant no-op
+// SetResourceUsage mid-pass inside a concurrent compute pass with MemoryBarrier().
+TEST_P(ConcurrentComputePassTests, PassLevelSetResourceUsageNoOpAndPreDispatch0) {
+    wgpu::TextureDescriptor texDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding,
+        .size = {4, 1, 1},
+        .format = wgpu::TextureFormat::R32Uint,
+    };
+    wgpu::Texture tex = device.CreateTexture(&texDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc;
+    tableDesc.size = 2;
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::TextureViewDescriptor sampledViewDesc{.usage = wgpu::TextureUsage::TextureBinding};
+    wgpu::TextureViewDescriptor storageViewDesc{.usage = wgpu::TextureUsage::StorageBinding};
+    wgpu::BindingResource sampledRes{.textureView = tex.CreateView(&sampledViewDesc)};
+    wgpu::BindingResource storageRes{.textureView = tex.CreateView(&storageViewDesc)};
+    ASSERT_EQ(wgpu::Status::Success, table.Update(0, &sampledRes));
+    ASSERT_EQ(wgpu::Status::Success, table.Update(1, &storageRes));
+
+    wgpu::ComputePipelineDescriptor writeDesc;
+    writeDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<uniform> xIdx : u32;
+
+        @compute @workgroup_size(1) fn main() {
+            let dst = getResource<texture_storage_2d<u32, write>>(1u);
+            textureStore(dst, vec2u(xIdx, 0u), vec4u((xIdx + 1u) * 77u, 0u, 0u, 0u));
+        }
+    )");
+    wgpu::ComputePipeline writePipe = device.CreateComputePipeline(&writeDesc);
+
+    wgpu::ComputePipelineDescriptor readDesc;
+    readDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> outVals : array<u32, 4>;
+
+        @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let src = getResource<texture_storage_2d<u32, read_write>>(1u);
+            outVals[gid.x] = textureLoad(src, vec2u(gid.x, 0u)).x;
+        }
+    )");
+    wgpu::ComputePipeline readPipe = device.CreateComputePipeline(&readDesc);
+
+    std::array<wgpu::Buffer, 4> ubos;
+    std::array<wgpu::BindGroup, 4> writeBgs;
+    for (uint32_t i = 0; i < 4; ++i) {
+        ubos[i] = utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {i});
+        writeBgs[i] =
+            utils::MakeBindGroup(device, writePipe.GetBindGroupLayout(0), {{0, ubos[i]}});
+    }
+
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 4,
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+    wgpu::BindGroup readBg =
+        utils::MakeBindGroup(device, readPipe.GetBindGroupLayout(0), {{0, outBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::ComputePassDescriptor passDesc;
+    passDesc.nextInChain = &concurrentExt;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+    pass.SetResourceTable(table);
+    // Pass-level SetResourceUsage BEFORE Dispatch 0 (real change: ReadOnly -> WritableUnsynchronized).
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    pass.SetPipeline(writePipe);
+    for (uint32_t i = 0; i < 4; ++i) {
+        // Redundant no-op SetResourceUsage mid-pass MUST NOT trigger spurious encoder splits.
+        pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::WritableUnsynchronized);
+        pass.SetBindGroup(0, writeBgs[i]);
+        pass.DispatchWorkgroups(1);
+    }
+    pass.MemoryBarrier();
+    pass.SetPipeline(readPipe);
+    pass.SetBindGroup(0, readBg);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    encoder.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::ReadOnly);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, 4> expected{77u, 154u, 231u, 308u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outBuf, 0, expected.size());
+}
+
+// Verify pass-level SetResourceUsage before Dispatch 0 combined with 6 batched indirect dispatches
+// keeps validation + user indirect buckets inside ONE concurrent encoder without losing writes.
+TEST_P(ConcurrentComputePassTests, BatchedIndirectPassLevelSetResourceUsagePreDispatch0) {
+    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("metal_use_argument_buffers"));
+    constexpr uint32_t kBuckets = 6;
+    constexpr uint32_t kWidth = 48;
+    constexpr uint32_t kHeight = 8;
+
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding,
+        .size = {kWidth, kHeight},
+        .format = wgpu::TextureFormat::RGBA32Float,
+    };
+    wgpu::Texture tex = device.CreateTexture(&tDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource sampledRes{.textureView = CreateSampledView(tex)};
+    wgpu::BindingResource storageRes{.textureView = CreateStorageView(tex)};
+    ASSERT_EQ(wgpu::Status::Success, table.Update(0, &sampledRes));
+    ASSERT_EQ(wgpu::Status::Success, table.Update(1, &storageRes));
+
+    wgpu::ComputePipelineDescriptor writerDesc;
+    writerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<uniform> bucketId : u32;
+
+        @compute @workgroup_size(8, 8)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let dst = getResource<texture_storage_2d<f32, write>>(1);
+            let x = bucketId * 8u + gid.x;
+            let y = gid.y;
+            let val = f32((bucketId + 1u) * 200u + y * 8u + gid.x);
+            textureStore(dst, vec2u(x, y), vec4f(val, 0.0, 0.0, 1.0));
+        }
+    )");
+    wgpu::ComputePipeline writerPipe = device.CreateComputePipeline(&writerDesc);
+
+    wgpu::ComputePipelineDescriptor readerDesc;
+    readerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> bucketSums : array<u32, 6>;
+
+        @compute @workgroup_size(6)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let b = gid.x;
+            let src = getResource<texture_2d<f32>>(0);
+            var sum = 0u;
+            for (var y = 0u; y < 8u; y++) {
+                for (var x = 0u; x < 8u; x++) {
+                    sum += u32(textureLoad(src, vec2u(b * 8u + x, y), 0).x + 0.5);
+                }
+            }
+            bucketSums[b] = sum;
+        }
+    )");
+    wgpu::ComputePipeline readerPipe = device.CreateComputePipeline(&readerDesc);
+
+    std::array<uint32_t, kBuckets * 4> indirectData{};
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        indirectData[b * 4 + 0] = 1u;
+        indirectData[b * 4 + 1] = 1u;
+        indirectData[b * 4 + 2] = 1u;
+    }
+    wgpu::Buffer indirectBuf = utils::CreateBufferFromData(
+        device, indirectData.data(), sizeof(indirectData), wgpu::BufferUsage::Indirect);
+
+    std::array<wgpu::Buffer, kBuckets> ubos;
+    std::array<wgpu::BindGroup, kBuckets> bgs;
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        ubos[b] = utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {b});
+        bgs[b] = utils::MakeBindGroup(device, writerPipe.GetBindGroupLayout(0), {{0, ubos[b]}});
+    }
+
+    wgpu::BufferDescriptor sumDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * kBuckets,
+    };
+    wgpu::Buffer sumBuf = device.CreateBuffer(&sumDesc);
+    wgpu::BindGroup readerBg =
+        utils::MakeBindGroup(device, readerPipe.GetBindGroupLayout(0), {{0, sumBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::ComputePassDescriptor passDesc;
+    passDesc.nextInChain = &concurrentExt;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+    pass.SetResourceTable(table);
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    pass.SetPipeline(writerPipe);
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        pass.SetBindGroup(0, bgs[b]);
+        pass.DispatchWorkgroupsIndirect(indirectBuf, static_cast<uint64_t>(b) * 16u);
+    }
+    pass.MemoryBarrier();
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::ReadOnly);
+    pass.SetPipeline(readerPipe);
+    pass.SetBindGroup(0, readerBg);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    encoder.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::ReadOnly);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, kBuckets> expectedSums{};
+    for (uint32_t b = 0; b < kBuckets; ++b) {
+        uint32_t s = 0;
+        for (uint32_t i = 0; i < 64; ++i) {
+            s += (b + 1u) * 200u + i;
+        }
+        expectedSums[b] = s;
+    }
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedSums.data(), sumBuf, 0, expectedSums.size());
+}
+
+// Adversarial: PushDebugGroup open across pre-Dispatch-0 SetResourceUsage AND mid-pass
+// SetResourceUsage encoder reopen on Metal (must not produce unbalanced push/pop debug groups
+// under MTL_DEBUG_LAYER=1).
+TEST_P(ConcurrentComputePassTests, DebugGroupAcrossPreDispatch0AndMidPassSetResourceUsage) {
+    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("metal_use_argument_buffers"));
+
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding,
+        .size = {8, 8},
+        .format = wgpu::TextureFormat::RGBA32Float,
+    };
+    wgpu::Texture tex = device.CreateTexture(&tDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource sampledRes{.textureView = CreateSampledView(tex)};
+    wgpu::BindingResource storageRes{.textureView = CreateStorageView(tex)};
+    ASSERT_EQ(wgpu::Status::Success, table.Update(0, &sampledRes));
+    ASSERT_EQ(wgpu::Status::Success, table.Update(1, &storageRes));
+
+    wgpu::ComputePipelineDescriptor writerDesc;
+    writerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @compute @workgroup_size(8, 8)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let dst = getResource<texture_storage_2d<f32, write>>(1);
+            textureStore(dst, gid.xy, vec4f(42.0, 0.0, 0.0, 1.0));
+        }
+    )");
+    wgpu::ComputePipeline writerPipe = device.CreateComputePipeline(&writerDesc);
+
+    wgpu::ComputePipelineDescriptor readerDesc;
+    readerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @group(0) @binding(0) var<storage, read_write> outVal : u32;
+        @compute @workgroup_size(1)
+        fn main() {
+            let src = getResource<texture_2d<f32>>(0);
+            outVal = u32(textureLoad(src, vec2u(3u, 5u), 0).x + 0.5);
+        }
+    )");
+    wgpu::ComputePipeline readerPipe = device.CreateComputePipeline(&readerDesc);
+
+    const std::array<uint32_t, 8> indData = {1u, 1u, 1u, 0u, 1u, 1u, 1u, 0u};
+    wgpu::Buffer indBuf = utils::CreateBufferFromData(device, indData.data(), sizeof(indData),
+                                                      wgpu::BufferUsage::Indirect);
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t),
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+    wgpu::BindGroup readerBg =
+        utils::MakeBindGroup(device, readerPipe.GetBindGroupLayout(0), {{0, outBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::ComputePassDescriptor passDesc;
+    passDesc.nextInChain = &concurrentExt;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+
+    pass.PushDebugGroup("OuterConcurrentPass");
+    pass.SetResourceTable(table);
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    pass.SetPipeline(writerPipe);
+    pass.DispatchWorkgroupsIndirect(indBuf, 0u);
+    pass.MemoryBarrier();
+    pass.PushDebugGroup("InnerReadback");
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::ReadOnly);
+    pass.SetPipeline(readerPipe);
+    pass.SetBindGroup(0, readerBg);
+    pass.DispatchWorkgroupsIndirect(indBuf, 16u);
+    pass.PopDebugGroup();
+    pass.PopDebugGroup();
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+    EXPECT_BUFFER_U32_EQ(42u, outBuf, 0);
+}
+
+// Adversarial: Two ResourceTables both calling SetResourceUsage before Dispatch 0 followed by
+// batched indirect dispatches using both tables.
+TEST_P(ConcurrentComputePassTests, MultipleResourceTablesPreDispatch0SetResourceUsage) {
+    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("metal_use_argument_buffers"));
+
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding,
+        .size = {4, 4},
+        .format = wgpu::TextureFormat::RGBA32Float,
+    };
+    wgpu::Texture texA = device.CreateTexture(&tDesc);
+    wgpu::Texture texB = device.CreateTexture(&tDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable tableA = device.CreateResourceTable(&tableDesc);
+    wgpu::ResourceTable tableB = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource sampledA{.textureView = CreateSampledView(texA)};
+    wgpu::BindingResource storageA{.textureView = CreateStorageView(texA)};
+    wgpu::BindingResource sampledB{.textureView = CreateSampledView(texB)};
+    wgpu::BindingResource storageB{.textureView = CreateStorageView(texB)};
+    ASSERT_EQ(wgpu::Status::Success, tableA.Update(0, &sampledA));
+    ASSERT_EQ(wgpu::Status::Success, tableA.Update(1, &storageA));
+    ASSERT_EQ(wgpu::Status::Success, tableB.Update(0, &sampledB));
+    ASSERT_EQ(wgpu::Status::Success, tableB.Update(1, &storageB));
+
+    wgpu::ComputePipelineDescriptor writerDesc;
+    writerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @group(0) @binding(0) var<uniform> val : u32;
+        @compute @workgroup_size(4, 4)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let dst = getResource<texture_storage_2d<f32, write>>(1);
+            textureStore(dst, gid.xy, vec4f(f32(val), 0.0, 0.0, 1.0));
+        }
+    )");
+    wgpu::ComputePipeline writerPipe = device.CreateComputePipeline(&writerDesc);
+
+    wgpu::ComputePipelineDescriptor readerDesc;
+    readerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @group(0) @binding(0) var<storage, read_write> outVals : array<u32, 2>;
+        @group(0) @binding(1) var<uniform> idx : u32;
+        @compute @workgroup_size(1)
+        fn main() {
+            let src = getResource<texture_2d<f32>>(0);
+            outVals[idx] = u32(textureLoad(src, vec2u(1u, 2u), 0).x + 0.5);
+        }
+    )");
+    wgpu::ComputePipeline readerPipe = device.CreateComputePipeline(&readerDesc);
+
+    const std::array<uint32_t, 8> indData = {1u, 1u, 1u, 0u, 1u, 1u, 1u, 0u};
+    wgpu::Buffer indBuf = utils::CreateBufferFromData(device, indData.data(), sizeof(indData),
+                                                      wgpu::BufferUsage::Indirect);
+    wgpu::Buffer valA = utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {111u});
+    wgpu::Buffer valB = utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {222u});
+    wgpu::BindGroup writeBgA =
+        utils::MakeBindGroup(device, writerPipe.GetBindGroupLayout(0), {{0, valA}});
+    wgpu::BindGroup writeBgB =
+        utils::MakeBindGroup(device, writerPipe.GetBindGroupLayout(0), {{0, valB}});
+
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 2,
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+    wgpu::Buffer idx0 = utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {0u});
+    wgpu::Buffer idx1 = utils::CreateBufferFromData(device, wgpu::BufferUsage::Uniform, {1u});
+    wgpu::BindGroup readBg0 =
+        utils::MakeBindGroup(device, readerPipe.GetBindGroupLayout(0), {{0, outBuf}, {1, idx0}});
+    wgpu::BindGroup readBg1 =
+        utils::MakeBindGroup(device, readerPipe.GetBindGroupLayout(0), {{0, outBuf}, {1, idx1}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::ComputePassDescriptor passDesc;
+    passDesc.nextInChain = &concurrentExt;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+    pass.SetResourceUsage(tableA, texA, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    pass.SetResourceUsage(tableB, texB, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    pass.SetPipeline(writerPipe);
+    pass.SetResourceTable(tableA);
+    pass.SetBindGroup(0, writeBgA);
+    pass.DispatchWorkgroupsIndirect(indBuf, 0u);
+    pass.SetResourceTable(tableB);
+    pass.SetBindGroup(0, writeBgB);
+    pass.DispatchWorkgroupsIndirect(indBuf, 16u);
+    pass.MemoryBarrier();
+    pass.SetResourceUsage(tableA, texA, wgpu::ResourceTableUsage::ReadOnly);
+    pass.SetResourceUsage(tableB, texB, wgpu::ResourceTableUsage::ReadOnly);
+    pass.SetPipeline(readerPipe);
+    pass.SetResourceTable(tableA);
+    pass.SetBindGroup(0, readBg0);
+    pass.DispatchWorkgroups(1);
+    pass.SetResourceTable(tableB);
+    pass.SetBindGroup(0, readBg1);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    encoder.SetResourceUsage(tableA, texA, wgpu::ResourceTableUsage::ReadOnly);
+    encoder.SetResourceUsage(tableB, texB, wgpu::ResourceTableUsage::ReadOnly);
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+    const std::array<uint32_t, 2> expected = {111u, 222u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outBuf, 0, expected.size());
+}
+
+// Verify 4 disjoint dispatches writing separate WritableUnsynchronized storage buffers in a
+// single concurrent compute pass (zero BindGroups, zero usage transitions, zero encoder splits),
+// followed by pass.MemoryBarrier() and a consumer dispatch reading all 4 via storage_buffer<read>.
+TEST_P(ConcurrentComputePassTests, StorageBufferWritableUnsynchronizedConcurrentAndMemoryBarrier) {
+    constexpr uint32_t kNumBuffers = 4;
+    constexpr uint32_t kElems = 64;
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = kNumBuffers + 1};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+
+    std::array<wgpu::Buffer, kNumBuffers> dataBufs;
+    for (uint32_t i = 0; i < kNumBuffers; ++i) {
+        wgpu::BufferDescriptor bDesc{
+            .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+            .size = sizeof(uint32_t) * kElems,
+        };
+        dataBufs[i] = device.CreateBuffer(&bDesc);
+        wgpu::BindingResource res{.buffer = dataBufs[i]};
+        ASSERT_EQ(wgpu::Status::Success, table.Update(i, &res));
+        table.SetBufferUsage(dataBufs[i], wgpu::ResourceTableUsage::WritableUnsynchronized);
+    }
+
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * kNumBuffers,
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+    wgpu::BindingResource outRes{.buffer = outBuf};
+    ASSERT_EQ(wgpu::Status::Success, table.Update(kNumBuffers, &outRes));
+    table.SetBufferUsage(outBuf, wgpu::ResourceTableUsage::WritableUnsynchronized);
+
+    wgpu::ComputePipelineDescriptor writerDesc;
+    writerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        requires immediate_address_space;
+
+        var<immediate> slot : u32;
+
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let dst = getResource<storage_buffer<read_write>>(slot);
+            bufferStore(dst, gid.x * 4u, (slot + 1u) * 100u + gid.x);
+        }
+    )");
+    wgpu::ComputePipeline writerPipe = device.CreateComputePipeline(&writerDesc);
+
+    wgpu::ComputePipelineDescriptor readerDesc;
+    readerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @compute @workgroup_size(4)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let slot = gid.x;
+            let src = getResource<storage_buffer<read>>(slot);
+            let dst = getResource<storage_buffer<read_write>>(4u);
+            var sum = 0u;
+            for (var i = 0u; i < 16u; i++) {
+                let v = bufferLoad4(src, i * 16u);
+                sum += v.x + v.y + v.z + v.w;
+            }
+            bufferStore(dst, slot * 4u, sum);
+        }
+    )");
+    wgpu::ComputePipeline readerPipe = device.CreateComputePipeline(&readerDesc);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::ComputePassDescriptor passDesc;
+    passDesc.nextInChain = &concurrentExt;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc);
+    pass.SetResourceTable(table);
+    pass.SetPipeline(writerPipe);
+    for (uint32_t i = 0; i < kNumBuffers; ++i) {
+        pass.SetImmediates(0, &i, sizeof(i));
+        pass.DispatchWorkgroups(1);
+    }
+    pass.MemoryBarrier();
+    pass.SetPipeline(readerPipe);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::array<uint32_t, kNumBuffers> expected{};
+    for (uint32_t i = 0; i < kNumBuffers; ++i) {
+        uint32_t s = 0;
+        for (uint32_t j = 0; j < kElems; ++j) {
+            s += (i + 1u) * 100u + j;
+        }
+        expected[i] = s;
+    }
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outBuf, 0, expected.size());
+}
+
+DAWN_INSTANTIATE_TEST(ConcurrentComputePassTests, MetalBackend());
+
+class ConcurrentComputePassTimestampTests : public DawnTest {
+  protected:
+    void SetUp() override {
+        DawnTest::SetUp();
+        DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures(
+            {wgpu::FeatureName::ChromiumExperimentalConcurrentExecution,
+             wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable,
+             wgpu::FeatureName::TimestampQuery}));
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        std::vector<wgpu::FeatureName> features;
+        for (auto f : {wgpu::FeatureName::ChromiumExperimentalConcurrentExecution,
+                       wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable,
+                       wgpu::FeatureName::TimestampQuery}) {
+            if (SupportsFeatures({f})) {
+                features.push_back(f);
+            }
+        }
+        return features;
+    }
+};
+
+// Adversarial: pass-level timestampWrites with mid-pass SetResourceUsage encoder reopen.
+// Encoder 1 runs a trivial 1-WG write; mid-pass SetResourceUsage reopens Encoder 2 which runs
+// a heavy compute loop; Pass 2 immediately records timestamp[2].
+// Pass 1's endOfPassWriteIndex (ts[1]) MUST cover Encoder 2 (not freeze at end of Encoder 1!).
+TEST_P(ConcurrentComputePassTimestampTests, MidPassSetResourceUsagePreservesEndOfPassTimestamp) {
+    DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("metal_use_argument_buffers"));
+
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding,
+        .size = {8, 8},
+        .format = wgpu::TextureFormat::RGBA32Float,
+    };
+    wgpu::Texture tex = device.CreateTexture(&tDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::TextureViewDescriptor sampledDesc{.usage = wgpu::TextureUsage::TextureBinding};
+    wgpu::TextureViewDescriptor storageDesc{.usage = wgpu::TextureUsage::StorageBinding};
+    wgpu::BindingResource sampledRes{.textureView = tex.CreateView(&sampledDesc)};
+    wgpu::BindingResource storageRes{.textureView = tex.CreateView(&storageDesc)};
+    ASSERT_EQ(wgpu::Status::Success, table.Update(0, &sampledRes));
+    ASSERT_EQ(wgpu::Status::Success, table.Update(1, &storageRes));
+
+    wgpu::ComputePipelineDescriptor writerDesc;
+    writerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @compute @workgroup_size(8, 8)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let dst = getResource<texture_storage_2d<f32, write>>(1);
+            textureStore(dst, gid.xy, vec4f(77.0, 0.0, 0.0, 1.0));
+        }
+    )");
+    wgpu::ComputePipeline writerPipe = device.CreateComputePipeline(&writerDesc);
+
+    // Heavy compute work in Encoder 2 so its GPU duration is >> Encoder 1 (~milliseconds).
+    wgpu::ComputePipelineDescriptor readerDesc;
+    readerDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+        @group(0) @binding(0) var<storage, read_write> outVal : u32;
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let src = getResource<texture_2d<f32>>(0);
+            var acc = 0.0;
+            for (var i = 0u; i < 32768u; i++) {
+                acc += textureLoad(src, vec2u((i + gid.x) & 7u, ((i >> 3u) + gid.y) & 7u), 0).x;
+            }
+            if (gid.x == 0u && gid.y == 0u) {
+                outVal = u32(acc / 32768.0 + 0.5);
+            }
+        }
+    )");
+    wgpu::ComputePipeline readerPipe = device.CreateComputePipeline(&readerDesc);
+
+    wgpu::ComputePipelineDescriptor noopDesc;
+    noopDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> srcVal : u32;
+        @group(0) @binding(1) var<storage, read_write> marker : u32;
+        @compute @workgroup_size(1) fn main() { marker = srcVal + 1u; }
+    )");
+    wgpu::ComputePipeline noopPipe = device.CreateComputePipeline(&noopDesc);
+
+    const std::array<uint32_t, 8> indData = {1u, 1u, 1u, 0u, 256u, 1u, 1u, 0u};
+    wgpu::Buffer indBuf = utils::CreateBufferFromData(device, indData.data(), sizeof(indData),
+                                                      wgpu::BufferUsage::Indirect);
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t),
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+    wgpu::Buffer markerBuf = device.CreateBuffer(&outDesc);
+    wgpu::BindGroup readerBg =
+        utils::MakeBindGroup(device, readerPipe.GetBindGroupLayout(0), {{0, outBuf}});
+    wgpu::BindGroup noopBg =
+        utils::MakeBindGroup(device, noopPipe.GetBindGroupLayout(0), {{0, outBuf}, {1, markerBuf}});
+
+    wgpu::QuerySetDescriptor qsDesc{
+        .type = wgpu::QueryType::Timestamp,
+        .count = 4,
+    };
+    wgpu::QuerySet qs = device.CreateQuerySet(&qsDesc);
+    wgpu::BufferDescriptor resolveDesc{
+        .usage = wgpu::BufferUsage::QueryResolve | wgpu::BufferUsage::CopySrc,
+        .size = 4 * sizeof(uint64_t),
+    };
+    wgpu::Buffer resolveBuf = device.CreateBuffer(&resolveDesc);
+    wgpu::BufferDescriptor readbackDesc{
+        .usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead,
+        .size = 4 * sizeof(uint64_t),
+    };
+    wgpu::Buffer readbackBuf = device.CreateBuffer(&readbackDesc);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+    concurrentExt.concurrentDispatches = true;
+    wgpu::PassTimestampWrites tsWrites1{
+        .querySet = qs,
+        .beginningOfPassWriteIndex = 0,
+        .endOfPassWriteIndex = 1,
+    };
+    wgpu::ComputePassDescriptor passDesc1;
+    passDesc1.nextInChain = &concurrentExt;
+    passDesc1.timestampWrites = &tsWrites1;
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&passDesc1);
+
+    pass.SetResourceTable(table);
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    pass.SetPipeline(writerPipe);
+    pass.DispatchWorkgroupsIndirect(indBuf, 0u);
+    pass.MemoryBarrier();
+    pass.SetResourceUsage(table, tex, wgpu::ResourceTableUsage::ReadOnly);
+    pass.SetPipeline(readerPipe);
+    pass.SetBindGroup(0, readerBg);
+    pass.DispatchWorkgroupsIndirect(indBuf, 16u);
+    pass.End();
+
+    wgpu::PassTimestampWrites tsWrites2{
+        .querySet = qs,
+        .beginningOfPassWriteIndex = 2,
+        .endOfPassWriteIndex = 3,
+    };
+    wgpu::ComputePassDescriptor passDesc2;
+    passDesc2.timestampWrites = &tsWrites2;
+    wgpu::ComputePassEncoder pass2 = encoder.BeginComputePass(&passDesc2);
+    pass2.SetPipeline(noopPipe);
+    pass2.SetBindGroup(0, noopBg);
+    pass2.DispatchWorkgroups(1);
+    pass2.End();
+
+    encoder.ResolveQuerySet(qs, 0, 4, resolveBuf, 0);
+    encoder.CopyBufferToBuffer(resolveBuf, 0, readbackBuf, 0, 4 * sizeof(uint64_t));
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER_U32_EQ(77u, outBuf, 0);
+    EXPECT_BUFFER_U32_EQ(78u, markerBuf, 0);
+
+    MapAsyncAndWait(readbackBuf, wgpu::MapMode::Read, 0, 4 * sizeof(uint64_t));
+    const uint64_t* ts = static_cast<const uint64_t*>(readbackBuf.GetConstMappedRange());
+    const uint64_t pass1Duration = ts[1] - ts[0];
+    const uint64_t gapToPass2 = ts[2] - ts[1];
+    // Pass 1 includes the heavy 256-WG x 32K-iter loop in Encoder 2; the gap between Pass 1 end
+    // and Pass 2 begin must NOT contain the heavy loop (i.e. pass1Duration > gapToPass2).
+    EXPECT_GT(ts[0], 0u);
+    EXPECT_GE(ts[1], ts[0]);
+    EXPECT_GE(ts[2], ts[1]);
+    EXPECT_GE(ts[3], ts[2]);
+    EXPECT_GT(pass1Duration, gapToPass2)
+        << "pass1Duration=" << pass1Duration << " gapToPass2=" << gapToPass2
+        << " (ts=[" << ts[0] << ", " << ts[1] << ", " << ts[2] << ", " << ts[3] << "])";
+    readbackBuf.Unmap();
+}
+
+DAWN_INSTANTIATE_TEST(ConcurrentComputePassTimestampTests, MetalBackend());
+
 
 }  // anonymous namespace
 }  // namespace dawn

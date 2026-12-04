@@ -273,6 +273,22 @@ void EncodingContext::CommitCommands(CommandAllocator allocator) {
     }
 }
 
+void EncodingContext::CommitPendingCommands() {
+    CommitCommands(std::move(mPendingCommands));
+}
+
+CommandAllocator EncodingContext::TakePendingCommands() {
+    return std::move(mPendingCommands);
+}
+
+void EncodingContext::AppendCommittedCommands(CommandAllocator allocator) {
+    CommitCommands(std::move(allocator));
+}
+
+CommandAllocator* EncodingContext::GetPendingCommands() {
+    return &mPendingCommands;
+}
+
 void EncodingContext::CloseWithStatus(Status status) {
     switch (status) {
         case Status::Open:

@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "partition_alloc/pointers/raw_ptr_exclusion.h"
 #include "src/dawn/native/CommandBufferStateTracker.h"
 #include "src/dawn/native/Error.h"
 #include "src/dawn/native/Forward.h"
@@ -40,6 +41,8 @@
 #include "src/utils/span.h"
 
 namespace dawn::native {
+
+struct DispatchIndirectCmd;
 
 class ComputePassEncoder final : public ProgrammableEncoder {
   public:
@@ -71,6 +74,7 @@ class ComputePassEncoder final : public ProgrammableEncoder {
     void APISetBufferUsage(ResourceTableBase* table,
                            BufferBase* buffer,
                            wgpu::ResourceTableUsage usage);
+    void APIMemoryBarrier();
 
     void APISetBindGroup(uint32_t groupIndex,
                          BindGroupBase* group,
@@ -97,24 +101,45 @@ class ComputePassEncoder final : public ProgrammableEncoder {
                        StringView label);
 
   private:
+    struct PendingIndirectDispatch {
+        RAW_PTR_EXCLUSION DispatchIndirectCmd* cmd = nullptr;
+        Ref<BufferBase> clientIndirectBuffer;
+        uint64_t clientIndirectOffset = 0;
+        uint64_t scratchOffset = 0;
+        uint32_t scratchSize = 0;
+        uint32_t flags = 0;
+        uint32_t overflowValue = 0;
+        size_t segmentUsageIndex = 0;
+    };
+
     void DestroyImpl(DestroyReason reason) override;
 
     ResultOrError<std::pair<Ref<BufferBase>, uint64_t>> TransformIndirectDispatchBuffer(
         Ref<BufferBase> indirectBuffer,
         uint64_t indirectOffset);
 
+    MaybeError FlushConcurrentIndirectSegment();
+    MaybeError FlushConcurrentIndirectSegmentImpl();
+
     void RestoreCommandBufferState(CommandBufferStateTracker state);
 
     CommandBufferStateTracker mCommandBufferState;
+    CommandBufferStateTracker mSegmentStartState;
 
     // Adds the bindgroups used for the current dispatch to the SyncScopeResourceUsage and
-    // records it in mUsageTracker.
+    // records it in mUsageTracker (or mSegmentDispatchUsages while batching concurrent segments).
     void AddDispatchSyncScope(DispatchResourceUsageTracker scope = {});
     ComputePassResourceUsageTracker mUsageTracker;
 
     // For render and compute passes, the encoding context is borrowed from the command encoder.
     // Keep a reference to the encoder to make sure the context isn't freed.
     Ref<CommandEncoder> mCommandEncoder;
+
+    bool mConcurrentDispatches = false;
+    bool mUseBatchedIndirectValidation = false;
+    uint64_t mNextIndirectScratchOffset = 0;
+    std::vector<SyncScopeResourceUsage> mSegmentDispatchUsages;
+    std::vector<PendingIndirectDispatch> mPendingIndirectDispatches;
 };
 
 }  // namespace dawn::native

@@ -283,6 +283,8 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     if (GetDeviceInfo().resourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2) {
         EnableFeature(Feature::ChromiumExperimentalSamplingResourceTable);
     }
+
+    EnableFeature(Feature::ChromiumExperimentalConcurrentExecution);
 }
 
 MaybeError PhysicalDevice::InitializeSupportedLimitsImpl(CombinedLimits* limits) {

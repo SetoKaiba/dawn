@@ -823,6 +823,8 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         EnableFeature(Feature::ChromiumExperimentalSamplingResourceTable);
         EnableFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable);
     }
+
+    EnableFeature(Feature::ChromiumExperimentalConcurrentExecution);
 }
 
 void PhysicalDevice::InitializeVendorArchitectureImpl() {
