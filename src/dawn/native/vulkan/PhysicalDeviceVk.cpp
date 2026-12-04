@@ -606,11 +606,12 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     // Using mappable buffers on NVIDIA was found to be significantly slower in some tests. The
     // memory heap size is also small (~250MB) on many devices which leads to OOMs when allocating
     // large mappable buffers, see https://crbug.com/432044227 for details.
-    if (!gpu_info::IsNvidia(GetVendorId()) && SupportsBufferMapExtendedUsages(mDeviceInfo)) {
+    if (SupportsBufferMapExtendedUsages(mDeviceInfo)) {
         EnableFeature(Feature::BufferMapExtendedUsages);
         // Now `kMapExtendedUsageMemoryPropertyFlags` contains exactly the flags that are required
         // for `BufferMapWriteExtendedUsages`.
         EnableFeature(Feature::BufferMapWriteExtendedUsages);
+        EnableFeature(Feature::ChromiumExperimentalPersistentMap);
     }
 
     if (mDeviceInfo.features.shaderStorageImageExtendedFormats == VK_TRUE) {

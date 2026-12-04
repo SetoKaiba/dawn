@@ -564,6 +564,22 @@ void Buffer::UnmapImpl(BufferState oldState, BufferState newState) {
     }
 }
 
+MaybeError Buffer::UploadData(uint64_t bufferOffset, Span<const std::byte> data) {
+    if (data.empty()) {
+        return {};
+    }
+    if (IsPersistentlyMapped() && !mMappedData.empty()) {
+        if (NeedsInitialization() && !IsFullBufferRange(bufferOffset, data.size())) {
+            mMappedData.FillBytes(std::byte(0x0));
+            GetDevice()->IncrementLazyClearCountForTesting();
+        }
+        SetInitialized(true);
+        std::memcpy(mMappedData.data() + bufferOffset, data.data(), data.size());
+        return {};
+    }
+    return BufferBase::UploadData(bufferOffset, data);
+}
+
 Span<std::byte> Buffer::GetMappedRangeImpl(size_t offset, size_t size) {
     return mMappedData.subspan(offset, size);
 }
