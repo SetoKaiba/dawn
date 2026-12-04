@@ -819,6 +819,7 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
 
     if ([*mDevice argumentBuffersSupport] >= MTLArgumentBuffersTier2) {
         EnableFeature(Feature::ChromiumExperimentalSamplingResourceTable);
+        EnableFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable);
     }
 }
 

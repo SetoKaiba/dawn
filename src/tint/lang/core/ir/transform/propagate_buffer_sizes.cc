@@ -72,6 +72,11 @@ struct State {
                 return;
             }
 
+            if (call->Func() == BuiltinFn::kBufferLength &&
+                !call->Args()[0]->Type()->UnwrapPtr()->Is<core::type::Buffer>()) {
+                return;
+            }
+
             if (call->Func() != BuiltinFn::kBufferLength) {
                 AdjustOperands(call);
             }

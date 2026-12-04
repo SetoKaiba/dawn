@@ -28,14 +28,17 @@
 #ifndef SRC_DAWN_NATIVE_RESOURCETABLE_H_
 #define SRC_DAWN_NATIVE_RESOURCETABLE_H_
 
+#include <variant>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/functional/function_ref.h"
 #include "partition_alloc/pointers/raw_ptr.h"
 #include "src/dawn/common/Ref.h"
 #include "src/dawn/common/WeakRefSupport.h"
 #include "src/dawn/common/ityp_vector.h"
+#include "src/dawn/native/Buffer.h"
 #include "src/dawn/native/Error.h"
 #include "src/dawn/native/Forward.h"
 #include "src/dawn/native/IntegerTypes.h"
@@ -83,20 +86,44 @@ class ResourceTableBase : public ApiObjectBase, public WeakRefSupport<ResourceTa
     bool IsDestroyed() const;
     MaybeValError ValidateCanUseInSubmitNow() const;
 
+    struct BufferBinding {
+        Ref<BufferBase> buffer;
+        uint64_t offset = 0;
+        uint64_t size = 0;
+        bool operator==(const BufferBinding&) const = default;
+    };
+    using Resource =
+        std::variant<std::monostate, Ref<TextureViewBase>, Ref<SamplerBase>, BufferBinding>;
+
     // Dawn API
     void APIDestroy();
     wgpu::Status APIUpdate(uint32_t slot, const BindingResource* resource);
     uint32_t APIInsert(const BindingResource* resource);
     wgpu::Status APIRemove(uint32_t slot);
     uint32_t APIGetSize() const;
+    void APISetResourceUsage(TextureBase* texture, wgpu::ResourceTableUsage usage);
+    void APISetBufferUsage(BufferBase* buffer, wgpu::ResourceTableUsage usage);
+
+    // Queue-timeline resource usage update (also called by APISetResourceUsage/APISetBufferUsage).
+    void ApplyResourceUsage(TextureBase* texture, wgpu::ResourceTableUsage usage);
+    void ApplyBufferUsage(BufferBase* buffer, wgpu::ResourceTableUsage usage);
+    wgpu::ResourceTableUsage GetTextureUsage(const TextureBase* texture) const;
+    wgpu::ResourceTableUsage GetBufferUsage(const BufferBase* buffer) const;
+    bool HasWritableTextures() const;
+    bool HasWritableBuffers() const;
+    bool HasSynchronizedWritableResources() const;
+    bool HasPendingUpdates() const;
+    bool HasPendingUpdatesFor(const absl::flat_hash_set<TextureBase*>& writableTextures,
+                              const absl::flat_hash_set<BufferBase*>& writableBuffers = {}) const;
+    uint64_t GetUsageGeneration() const;
 
     // Computes the tint::ResourceType that should be in the metadata buffer for the resource.
-    static tint::ResourceType ComputeTypeId(
-        const std::variant<std::monostate, Ref<TextureViewBase>, Ref<SamplerBase>>& resource);
+    static tint::ResourceType ComputeTypeId(const Resource& resource);
 
-    // Notify the table of a texture state change (destroyed, begin/end access)
+    // Notify the table of a texture or buffer state change (destroyed, begin/end access)
     void OnTextureStateChange(TextureBase* texture);
     void OnTextureDestroyed(TextureBase* texture);
+    void OnBufferDestroyed(BufferBase* buffer);
 
   protected:
     ResourceTableBase(DeviceBase* device, const ResourceTableDescriptor* descriptor);
@@ -126,7 +153,7 @@ class ResourceTableBase : public ApiObjectBase, public WeakRefSupport<ResourceTa
         uint32_t data = 0;           // tint::ResourceType in the low 16 bits
     };
     struct ResourceDiff {
-        using Resource = std::variant<std::monostate, Ref<TextureViewBase>, Ref<SamplerBase>>;
+        using Resource = ResourceTableBase::Resource;
         ResourceTableSlot slot = ResourceTableSlot(0u);
         Resource removed;  // Resource removed from 'slot', if any
         Resource added;    // Resource added to 'slot', if any
@@ -135,12 +162,20 @@ class ResourceTableBase : public ApiObjectBase, public WeakRefSupport<ResourceTa
         MaybeError(const std::vector<MetadataUpdate>& metadataUpdates,
                    const std::vector<ResourceDiff>& resourceDiffs,
                    const absl::flat_hash_set<raw_ptr<TextureBase>>& texturesToTransition);
+    using ApplyUpdateWithBuffersFn =
+        MaybeError(const std::vector<MetadataUpdate>& metadataUpdates,
+                   const std::vector<ResourceDiff>& resourceDiffs,
+                   const absl::flat_hash_set<raw_ptr<TextureBase>>& texturesToTransition,
+                   const absl::flat_hash_set<raw_ptr<BufferBase>>& buffersToTransition);
 
     // Wrapper for the code that handles dirty slot updates in the backend so we can run code right
     // after it that ignores unnecessarily dirty textures added while transitioning them for this
     // table.
     MaybeError ApplyDirtySlotUpdatesWith(const absl::flat_hash_set<TextureBase*>& writableTextures,
                                          absl::FunctionRef<ApplyUpdateFn> ApplyUpdate);
+    MaybeError ApplyDirtySlotUpdatesWith(const absl::flat_hash_set<TextureBase*>& writableTextures,
+                                         const absl::flat_hash_set<BufferBase*>& writableBuffers,
+                                         absl::FunctionRef<ApplyUpdateWithBuffersFn> ApplyUpdate);
 
   private:
     ResourceTableBase(DeviceBase* device,
@@ -162,11 +197,15 @@ class ResourceTableBase : public ApiObjectBase, public WeakRefSupport<ResourceTa
         std::vector<ResourceDiff> resourceDiffs;
         absl::flat_hash_set<raw_ptr<TextureBase>> texturesToTransition;
         absl::flat_hash_set<raw_ptr<TextureBase>> texturesDirtyAfterUpdate;
+        absl::flat_hash_set<raw_ptr<BufferBase>> buffersToTransition;
+        absl::flat_hash_set<raw_ptr<BufferBase>> buffersDirtyAfterUpdate;
     };
-    // Fills only texturesToTransition and texturesDirtyAfterUpdate.
-    Updates MakeResourcesVisibleExcept(const absl::flat_hash_set<TextureBase*>& writableTextures);
+    // Fills only texturesToTransition/texturesDirtyAfterUpdate and buffersToTransition/buffersDirtyAfterUpdate.
+    Updates MakeResourcesVisibleExcept(const absl::flat_hash_set<TextureBase*>& writableTextures,
+                                       const absl::flat_hash_set<BufferBase*>& writableBuffers);
     // Fills the whole Updates structure.
-    Updates AcquireDirtySlotUpdates(const absl::flat_hash_set<TextureBase*>& writableTextures);
+    Updates AcquireDirtySlotUpdates(const absl::flat_hash_set<TextureBase*>& writableTextures,
+                                    const absl::flat_hash_set<BufferBase*>& writableBuffers);
 
     ResourceTableSlot mAPISize = ResourceTableSlot(0u);
     bool mDestroyed = false;
@@ -174,13 +213,13 @@ class ResourceTableBase : public ApiObjectBase, public WeakRefSupport<ResourceTa
     // Buffer that contains a WGSL metadata struct of the following shape:
     //
     // struct Metadata {
-    //     arrayLength: u32,  //  Doesn't include the default resources
-    //     slots: array<u32>,  // One entry per slot, including slots for default resources
+    //     arrayLength: u32,  // Doesn't include the default resources
+    //     bindings: array<u32>,  // [0..totalSlots-1] = typeId, [totalSlots..2*totalSlots-1] = byte_size
     // }
     Ref<BufferBase> mMetadataBuffer;
 
     struct SlotState {
-        using Resource = std::variant<std::monostate, Ref<TextureViewBase>, Ref<SamplerBase>>;
+        using Resource = ResourceTableBase::Resource;
         // The last bound resource
         Resource lastResource;
         // The currently bound resource
@@ -189,10 +228,11 @@ class ResourceTableBase : public ApiObjectBase, public WeakRefSupport<ResourceTa
         // Matches the value of the Tint enum for type IDs but kept as u32 to keep usage of Tint
         // headers local.
         tint::ResourceType typeId = tint::ResourceType(0);
+        uint32_t lastMetadataByteSize = 0;
         ExecutionSerial availableAfter = kBeginningOfGPUTime;
         bool dirty = false;
         bool resourceDirty = false;  // resourceDirty implies dirty.
-        bool visible = false;        // Applies to textures
+        bool visible = false;        // Applies to textures and buffers
     };
     ityp::vector<ResourceTableSlot, SlotState> mSlots;
 
@@ -207,9 +247,21 @@ class ResourceTableBase : public ApiObjectBase, public WeakRefSupport<ResourceTa
     };
     absl::flat_hash_map<TextureBase*, TextureState> mTextureState;
 
-    // Textures that are "dirty" for some reason, e.g. destroyed, access change, r/w change. Handled
-    // by MakeResourcesVisibleExcept.
+    // The state of buffers in the table
+    struct BufferState {
+        bool visible = false;
+        absl::flat_hash_set<ResourceTableSlot> slots;
+    };
+    absl::flat_hash_map<BufferBase*, BufferState> mBufferState;
+
+    // Per-texture and per-buffer resource table usage (defaults to ReadOnly if absent).
+    absl::flat_hash_map<const TextureBase*, wgpu::ResourceTableUsage> mTextureUsages;
+    absl::flat_hash_map<const BufferBase*, wgpu::ResourceTableUsage> mBufferUsages;
+    uint64_t mUsageGeneration = 0;
+
+    // Resources that are "dirty" for some reason, e.g. destroyed, access change, r/w change.
     absl::flat_hash_set<raw_ptr<TextureBase>> mDirtyStateTextures;
+    absl::flat_hash_set<raw_ptr<BufferBase>> mDirtyStateBuffers;
 };
 
 }  // namespace dawn::native

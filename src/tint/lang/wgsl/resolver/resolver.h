@@ -235,6 +235,10 @@ class Resolver {
     /// @param ident the identifier to resolve
     const core::type::TexelBuffer* TexelBuffer(const ast::Identifier* ident);
 
+    /// @returns a storage buffer handle resolved from the templated identifier @p ident.
+    /// @param ident the identifier to resolve
+    const core::type::StorageBuffer* StorageBuffer(const ast::Identifier* ident);
+
     /// @returns an input attachment resolved from the templated identifier @p ident
     const core::type::InputAttachment* InputAttachment(const ast::Identifier* ident);
 

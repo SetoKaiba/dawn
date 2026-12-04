@@ -65,6 +65,7 @@ message Type {
         TypeBindingArray binding_array = 20;
         TypeTexelBuffer texel_buffer = 21;
         TypeBuffer buffer = 23;
+        TypeStorageBuffer storage_buffer = 24;
     }
     reserved 22;
     reserved "resource_binding";
@@ -188,6 +189,10 @@ message TypeBuffer {
     reserved "count";
     uint32 size = 2;
     ArrayCountKind size_kind = 3;
+}
+
+message TypeStorageBuffer {
+    AccessControl access = 1;
 }
 
 enum TypeBuiltinStruct {
@@ -826,4 +831,21 @@ enum BuiltinFn {
     buffer_array_view = 162;
     add_sat = 163;
     mul_sat = 164;
+    buffer_load = 165;
+    buffer_load2 = 166;
+    buffer_load4 = 167;
+    buffer_store = 168;
+    buffer_store2 = 169;
+    buffer_store4 = 170;
+    buffer_atomic_load = 171;
+    buffer_atomic_store = 172;
+    buffer_atomic_add = 173;
+    buffer_atomic_sub = 174;
+    buffer_atomic_max = 175;
+    buffer_atomic_min = 176;
+    buffer_atomic_and = 177;
+    buffer_atomic_or = 178;
+    buffer_atomic_xor = 179;
+    buffer_atomic_exchange = 180;
+    buffer_atomic_compare_exchange = 181;
 }

@@ -53,7 +53,9 @@ class ResourceTable final : public ResourceTableBase {
                                                     const ResourceTableDescriptor* descriptor);
 
     MaybeError ApplyPendingUpdates(CommandRecordingContext* commandContext,
-                                   const absl::flat_hash_set<TextureBase*>& writableTextures = {});
+                                   const absl::flat_hash_set<TextureBase*>& writableTextures = {},
+                                   const absl::flat_hash_set<BufferBase*>& writableBuffers = {},
+                                   bool* outDidEmitSync = nullptr);
     MaybeError ApplyPendingUpdates(Device* device);
     void EncodeSync(CommandRecordingContext* commandContext);
 
@@ -80,6 +82,8 @@ class ResourceTable final : public ResourceTableBase {
 
     MaybeError TransitionResources(CommandRecordingContext* commandContext,
                                    const absl::flat_hash_set<raw_ptr<TextureBase>>& textures);
+    bool TransitionBuffers(CommandRecordingContext* commandContext,
+                           const absl::flat_hash_set<raw_ptr<BufferBase>>& buffers);
     MaybeError UpdateMetadataBuffer(CommandRecordingContext* commandContext,
                                     const std::vector<MetadataUpdate>& updates);
     MaybeError UpdateResourceBindings(const std::vector<ResourceDiff>& diffs);
@@ -88,9 +92,16 @@ class ResourceTable final : public ResourceTableBase {
     NSPRef<id<MTLBuffer>> mTableBuffer;
 
     absl::flat_hash_map<Ref<TextureViewBase>, uint32_t> mReferencedTextureViews;
-    std::vector<id<MTLResource>> mDefaultResidentResources;
+    absl::flat_hash_map<Ref<BufferBase>, uint32_t> mReferencedBuffers;
+    absl::flat_hash_set<TextureBase*> mHiddenTextures;
+    absl::flat_hash_set<BufferBase*> mHiddenBuffers;
+    std::vector<id<MTLResource>> mDefaultReadResidentResources;
+    std::vector<id<MTLResource>> mDefaultWritableResidentResources;
     mutable std::vector<TextureBase*> mActiveTextures;
-    mutable std::vector<id<MTLResource>> mResidentMTLResources;
+    mutable std::vector<BufferBase*> mActiveBuffers;
+    mutable std::vector<id<MTLResource>> mResidentReadResources;
+    mutable std::vector<id<MTLResource>> mResidentWritableResources;
+    mutable uint64_t mLastUsageGeneration = 0;
     mutable bool mResidentResourcesDirty = true;
 
     NSPRef<id<MTLSharedEvent>> mSyncEvent;

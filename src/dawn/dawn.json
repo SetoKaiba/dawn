@@ -998,6 +998,24 @@
                 "args": [
                     {"name": "label", "type": "string view"}
                 ]
+            },
+            {
+                "name": "set resource usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table"},
+                    {"name": "texture", "type": "texture"},
+                    {"name": "usage", "type": "resource table usage"}
+                ]
+            },
+            {
+                "name": "set buffer usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table"},
+                    {"name": "buffer", "type": "buffer"},
+                    {"name": "usage", "type": "resource table usage"}
+                ]
             }
         ]
     },
@@ -1173,6 +1191,24 @@
                 "tags": ["dawn"],
                 "args": [
                     {"name": "table", "type": "resource table", "optional": true}
+                ]
+            },
+            {
+                "name": "set resource usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table"},
+                    {"name": "texture", "type": "texture"},
+                    {"name": "usage", "type": "resource table usage"}
+                ]
+            },
+            {
+                "name": "set buffer usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "table", "type": "resource table"},
+                    {"name": "buffer", "type": "buffer"},
+                    {"name": "usage", "type": "resource table usage"}
                 ]
             }
         ]
@@ -2603,7 +2639,8 @@
             {"value": 63, "name": "adapter properties drm", "tags": ["dawn", "native"]},
             {"value": 64, "name": "dawn allow undefined load store op", "tags": ["dawn", "native"]},
             {"value": 65, "name": "buffer map write extended usages", "tags": ["dawn"]},
-            {"value": 66, "name": "shared buffer memory host pointer", "tags": ["dawn", "native"]}
+            {"value": 66, "name": "shared buffer memory host pointer", "tags": ["dawn", "native"]},
+            {"value": 67, "name": "chromium experimental heterogeneous resource table", "tags": ["dawn"]}
         ]
     },
     "filter mode": {
@@ -3754,6 +3791,16 @@
             {"name": "fragment", "type": "fragment state", "annotation": "const*", "optional": true}
         ]
     },
+    "resource table usage": {
+        "category": "enum",
+        "tags": ["dawn"],
+        "values": [
+            {"value": 0, "name": "none"},
+            {"value": 1, "name": "read only"},
+            {"value": 2, "name": "writable"},
+            {"value": 3, "name": "writable unsynchronized"}
+        ]
+    },
     "resource table descriptor": {
         "category": "structure",
         "tags": ["dawn"],
@@ -3805,6 +3852,22 @@
                 "returns": "status",
                 "args": [
                     {"name": "slot", "type": "uint32_t"}
+                ]
+            },
+            {
+                "name": "set resource usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "texture", "type": "texture"},
+                    {"name": "usage", "type": "resource table usage"}
+                ]
+            },
+            {
+                "name": "set buffer usage",
+                "tags": ["dawn"],
+                "args": [
+                    {"name": "buffer", "type": "buffer"},
+                    {"name": "usage", "type": "resource table usage"}
                 ]
             }
         ]

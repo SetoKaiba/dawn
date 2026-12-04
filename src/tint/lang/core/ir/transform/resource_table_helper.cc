@@ -35,6 +35,7 @@
 #include "src/tint/lang/core/ir/core_builtin_call.h"
 #include "src/tint/lang/core/ir/var.h"
 #include "src/tint/lang/core/type/resource_type.h"
+#include "src/tint/lang/core/type/storage_texture.h"
 
 namespace tint::core::ir::transform {
 
@@ -85,7 +86,8 @@ std::optional<ResourceTableConfig> GenerateResourceTableConfig(
         }
 
         const type::Type* ty = var->Result()->Type()->UnwrapPtr();
-        if (!ty->Is<type::Sampler>() && !ty->Is<type::Texture>()) {
+        if ((!ty->Is<type::Sampler>() && !ty->Is<type::Texture>()) ||
+            ty->Is<type::StorageTexture>()) {
             continue;
         }
 

@@ -146,6 +146,11 @@ type texture_storage_1d<F: texel_format, A: access>
 type texture_storage_2d<F: texel_format, A: access>
 type texture_storage_2d_array<F: texel_format, A: access>
 type texture_storage_3d<F: texel_format, A: access>
+@display("texture_storage_1d<{T}, {A}>")       type texture_storage_1d_formatless<T, A: access>
+@display("texture_storage_2d<{T}, {A}>")       type texture_storage_2d_formatless<T, A: access>
+@display("texture_storage_2d_array<{T}, {A}>") type texture_storage_2d_array_formatless<T, A: access>
+@display("texture_storage_3d<{T}, {A}>")       type texture_storage_3d_formatless<T, A: access>
+type storage_buffer<A: access>
 
 type subgroup_matrix<S: subgroup_matrix_kind, T, C: num, R: num>
 
@@ -205,6 +210,10 @@ implicit(N: num) fn madsat(vec<N, u32>, vec<N, u32>, vec<N, u32>) -> vec<N, u32>
 @member_function implicit(F: texel_format, A: access) fn fence(texture: texture_storage_2d<F, A>)
 @member_function implicit(F: texel_format, A: access) fn fence(texture: texture_storage_2d_array<F, A>)
 @member_function implicit(F: texel_format, A: access) fn fence(texture: texture_storage_3d<F, A>)
+@member_function implicit(T: fiu32, A: access) fn fence(texture: texture_storage_1d_formatless<T, A>)
+@member_function implicit(T: fiu32, A: access) fn fence(texture: texture_storage_2d_formatless<T, A>)
+@member_function implicit(T: fiu32, A: access) fn fence(texture: texture_storage_2d_array_formatless<T, A>)
+@member_function implicit(T: fiu32, A: access) fn fence(texture: texture_storage_3d_formatless<T, A>)
 
 @member_function implicit(T: fiu32) fn gather(texture: texture_2d<T>, sampler: sampler, coords: vec2<f32>, @const offset: vec2<i32>, component: u32) -> vec4<T>
 @member_function implicit(T: fiu32, A: iu32) fn gather(texture: texture_2d_array<T>, sampler: sampler, coords: vec2<f32>, array_index: A, @const offset: vec2<i32>, component: u32) -> vec4<T>
@@ -239,6 +248,10 @@ implicit(N: num) fn madsat(vec<N, u32>, vec<N, u32>, vec<N, u32>) -> vec<N, u32>
 @member_function implicit(F: texel_format, A: access) fn get_width(texture: texture_storage_2d<F, A>, u32) -> u32
 @member_function implicit(F: texel_format, A: access) fn get_width(texture: texture_storage_2d_array<F, A>, u32) -> u32
 @member_function implicit(F: texel_format, A: access) fn get_width(texture: texture_storage_3d<F, A>, u32) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_width(texture: texture_storage_1d_formatless<T, A>) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_width(texture: texture_storage_2d_formatless<T, A>, u32) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_width(texture: texture_storage_2d_array_formatless<T, A>, u32) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_width(texture: texture_storage_3d_formatless<T, A>, u32) -> u32
 
 @member_function implicit(T: fiu32) fn get_height(texture: texture_2d<T>, u32) -> u32
 @member_function implicit(T: fiu32) fn get_height(texture: texture_2d_array<T>, u32) -> u32
@@ -255,9 +268,13 @@ implicit(N: num) fn madsat(vec<N, u32>, vec<N, u32>, vec<N, u32>) -> vec<N, u32>
 @member_function implicit(F: texel_format, A: access) fn get_height(texture: texture_storage_2d<F, A>, u32) -> u32
 @member_function implicit(F: texel_format, A: access) fn get_height(texture: texture_storage_2d_array<F, A>, u32) -> u32
 @member_function implicit(F: texel_format, A: access) fn get_height(texture: texture_storage_3d<F, A>, u32) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_height(texture: texture_storage_2d_formatless<T, A>, u32) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_height(texture: texture_storage_2d_array_formatless<T, A>, u32) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_height(texture: texture_storage_3d_formatless<T, A>, u32) -> u32
 
 @member_function implicit(T: fiu32) fn get_depth(texture: texture_3d<T>, u32) -> u32
 @member_function implicit(F: texel_format, A: access) fn get_depth(texture: texture_storage_3d<F, A>, u32) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_depth(texture: texture_storage_3d_formatless<T, A>, u32) -> u32
 
 @member_function implicit(T: fiu32) fn get_array_size(texture: texture_2d_array<T>) -> u32
 @member_function implicit(T: fiu32) fn get_array_size(texture: texture_multisampled_2d_array<T>) -> u32
@@ -265,6 +282,7 @@ implicit(N: num) fn madsat(vec<N, u32>, vec<N, u32>, vec<N, u32>) -> vec<N, u32>
 @member_function fn get_array_size(texture: texture_depth_2d_array) -> u32
 @member_function fn get_array_size(texture: texture_depth_cube_array) -> u32
 @member_function implicit(F: texel_format, A: access) fn get_array_size(texture: texture_storage_2d_array<F, A>) -> u32
+@member_function implicit(T: fiu32, A: access) fn get_array_size(texture: texture_storage_2d_array_formatless<T, A>) -> u32
 
 @member_function implicit(T: fiu32) fn get_num_mip_levels(texture: texture_1d<T>) -> u32
 @member_function implicit(T: fiu32) fn get_num_mip_levels(texture: texture_2d<T>) -> u32
@@ -302,6 +320,10 @@ implicit(N: num) fn madsat(vec<N, u32>, vec<N, u32>, vec<N, u32>) -> vec<N, u32>
 @member_function fn read(texture: texture_storage_2d<u32_texel_format, readable>, coords: vec2<u32>) -> vec4<u32>
 @member_function implicit(A: iu32) fn read(texture: texture_storage_2d_array<u32_texel_format, readable>, coords: vec2<u32>, array_index: A) -> vec4<u32>
 @member_function fn read(texture: texture_storage_3d<u32_texel_format, readable>, coords: vec3<u32>) -> vec4<u32>
+@member_function implicit(T: fiu32) fn read(texture: texture_storage_1d_formatless<T, readable>, coords: u32) -> vec4<T>
+@member_function implicit(T: fiu32) fn read(texture: texture_storage_2d_formatless<T, readable>, coords: vec2<u32>) -> vec4<T>
+@member_function implicit(T: fiu32, A: iu32) fn read(texture: texture_storage_2d_array_formatless<T, readable>, coords: vec2<u32>, array_index: A) -> vec4<T>
+@member_function implicit(T: fiu32) fn read(texture: texture_storage_3d_formatless<T, readable>, coords: vec3<u32>) -> vec4<T>
 
 // Sample with implicit LOD.
 @member_function @stage("fragment") fn sample(texture: texture_1d<f32>, sampler: sampler, coords: f32) -> vec4<f32>
@@ -384,6 +406,10 @@ implicit(N: num) fn madsat(vec<N, u32>, vec<N, u32>, vec<N, u32>) -> vec<N, u32>
 @member_function fn write(texture: texture_storage_2d<u32_texel_format, writable>, value: vec4<u32>, coords: vec2<u32>)
 @member_function implicit(A: iu32) fn write(texture: texture_storage_2d_array<u32_texel_format, writable>, value: vec4<u32>, coords: vec2<u32>, array_index: A)
 @member_function fn write(texture: texture_storage_3d<u32_texel_format, writable>, value: vec4<u32>, coords: vec3<u32>)
+@member_function implicit(T: fiu32) fn write(texture: texture_storage_1d_formatless<T, writable>, value: vec4<T>, coords: u32)
+@member_function implicit(T: fiu32) fn write(texture: texture_storage_2d_formatless<T, writable>, value: vec4<T>, coords: vec2<u32>)
+@member_function implicit(T: fiu32, A: iu32) fn write(texture: texture_storage_2d_array_formatless<T, writable>, value: vec4<T>, coords: vec2<u32>, array_index: A)
+@member_function implicit(T: fiu32) fn write(texture: texture_storage_3d_formatless<T, writable>, value: vec4<T>, coords: vec3<u32>)
 
 implicit(N: num, T: f32_f16) fn distance(vec<N, T>, vec<N, T>) -> T
 implicit(N: num, T: f32_f16) fn dot(vec<N, T>, vec<N, T>) -> T
@@ -518,8 +544,36 @@ implicit(F: texel_format, A: access)
   fn resource_load(resource_table<texture_storage_2d_array<F, A> >, u32) -> texture_storage_2d_array<F, A>
 implicit(F: texel_format, A: access)
   fn resource_load(resource_table<texture_storage_3d<F, A> >, u32) -> texture_storage_3d<F, A>
+implicit(T: fiu32, A: access)
+  fn resource_load(resource_table<texture_storage_1d_formatless<T, A> >, u32) -> texture_storage_1d_formatless<T, A>
+implicit(T: fiu32, A: access)
+  fn resource_load(resource_table<texture_storage_2d_formatless<T, A> >, u32) -> texture_storage_2d_formatless<T, A>
+implicit(T: fiu32, A: access)
+  fn resource_load(resource_table<texture_storage_2d_array_formatless<T, A> >, u32) -> texture_storage_2d_array_formatless<T, A>
+implicit(T: fiu32, A: access)
+  fn resource_load(resource_table<texture_storage_3d_formatless<T, A> >, u32) -> texture_storage_3d_formatless<T, A>
 
 fn resource_load(resource_table<sampler>, u32) -> sampler
 fn resource_load(resource_table<sampler_comparison>, u32) -> sampler_comparison
+implicit(A: access)
+  fn resource_load(resource_table<storage_buffer<A> >, u32) -> storage_buffer<A>
+
+implicit(A: readable) fn buffer_load(storage_buffer<A>, u32) -> u32
+implicit(A: readable) fn buffer_load2(storage_buffer<A>, u32) -> vec2<u32>
+implicit(A: readable) fn buffer_load4(storage_buffer<A>, u32) -> vec4<u32>
+@stage("fragment", "compute") fn buffer_store(storage_buffer<read_write>, u32, u32)
+@stage("fragment", "compute") fn buffer_store2(storage_buffer<read_write>, u32, vec2<u32>)
+@stage("fragment", "compute") fn buffer_store4(storage_buffer<read_write>, u32, vec4<u32>)
+@stage("fragment", "compute") fn buffer_atomic_load(storage_buffer<read_write>, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_store(storage_buffer<read_write>, u32, u32)
+@stage("fragment", "compute") fn buffer_atomic_add(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_sub(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_max(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_min(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_and(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_or(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_xor(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_exchange(storage_buffer<read_write>, u32, u32) -> u32
+@stage("fragment", "compute") fn buffer_atomic_compare_exchange(storage_buffer<read_write>, u32, u32, u32) -> u32
 
 implicit(T) fn reinterpret_cast<K>(T) -> K

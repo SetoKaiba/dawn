@@ -975,7 +975,8 @@ InternalPipelineStore* DeviceBase::GetInternalPipelineStore() {
 
 ResultOrError<ResourceTableDefaultResources*>
 DeviceBase::GetOrCreateResourceTableDefaultsResource() {
-    DAWN_CHECK(HasFeature(Feature::ChromiumExperimentalSamplingResourceTable));
+    DAWN_CHECK(HasFeature(Feature::ChromiumExperimentalSamplingResourceTable) ||
+               HasFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable));
 
     if (mResourceTableDefaultResources == nullptr) {
         DAWN_TRY_ASSIGN(mResourceTableDefaultResources,
@@ -1805,7 +1806,8 @@ void DeviceBase::SetWGSLExtensionAllowList() {
     if (mEnabledFeatures.IsEnabled(Feature::PrimitiveIndex)) {
         mWGSLAllowedFeatures.extensions.insert(tint::wgsl::Extension::kPrimitiveIndex);
     }
-    if (mEnabledFeatures.IsEnabled(Feature::ChromiumExperimentalSamplingResourceTable)) {
+    if (mEnabledFeatures.IsEnabled(Feature::ChromiumExperimentalSamplingResourceTable) ||
+        mEnabledFeatures.IsEnabled(Feature::ChromiumExperimentalHeterogeneousResourceTable)) {
         mWGSLAllowedFeatures.extensions.insert(
             tint::wgsl::Extension::kChromiumExperimentalResourceTable);
     }

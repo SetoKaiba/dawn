@@ -43,6 +43,7 @@
 #include "src/dawn/native/metal/TextureMTL.h"
 #include "src/dawn/native/metal/UtilsMetal.h"
 #include "src/utils/span.h"
+#include "tint/tint.h"
 
 namespace dawn::native::metal {
 
@@ -72,9 +73,32 @@ MaybeError ResourceTable::Initialize() {
                                                         options:MTLResourceStorageModeShared]);
     memset([*mTableBuffer contents], 0, tableByteLength);
 
-    // Initialize default resource slots [mAPISize .. mAPISize + 34]
+    // Initialize default resource slots [mAPISize .. mAPISize + 60]
     ResourceTableDefaultResources* defaultResources;
     DAWN_TRY_ASSIGN(defaultResources, device->GetOrCreateResourceTableDefaultsResource());
+
+    absl::flat_hash_set<id<MTLResource>> seenDefaultRead;
+    absl::flat_hash_set<id<MTLResource>> seenDefaultWritable;
+    auto AddDefaultTextureResources = [&](std::vector<id<MTLResource>>& dst,
+                                          absl::flat_hash_set<id<MTLResource>>& seen,
+                                          TextureView* texView) {
+        id<MTLTexture> viewMtl = texView->GetMTLTexture();
+        if (viewMtl != nil && seen.insert(viewMtl).second) {
+            dst.push_back(viewMtl);
+        }
+        Texture* texture = ToBackend(texView->GetTexture());
+        Aspect aspects = texture->GetFormat().aspects;
+        const Aspect kNonPlanarAspects{~(Aspect::Plane0 | Aspect::Plane1 | Aspect::Plane2)};
+        for (Aspect plane : {kNonPlanarAspects, Aspect::Plane0, Aspect::Plane1, Aspect::Plane2}) {
+            Aspect aspect = aspects & plane;
+            if (aspect != Aspect::None) {
+                id<MTLTexture> planeTex = texture->GetMTLTexture(aspect);
+                if (planeTex != nil && seen.insert(planeTex).second) {
+                    dst.push_back(planeTex);
+                }
+            }
+        }
+    };
 
     uint64_t* rawSlots = reinterpret_cast<uint64_t*>([*mTableBuffer contents]);
     for (auto [i, defaultResource] : Enumerate(defaultResources->GetResources())) {
@@ -87,13 +111,36 @@ MaybeError ResourceTable::Initialize() {
                     texView->GetTexture()->IsDestroyed() ? nil : texView->GetMTLTexture();
                 rawSlots[slot] = (mtlTexture != nil) ? [mtlTexture gpuResourceID]._impl : 0;
                 if (mtlTexture != nil) {
-                    mDefaultResidentResources.push_back(mtlTexture);
+                    if ((view->GetUsage() & wgpu::TextureUsage::StorageBinding) != 0) {
+                        AddDefaultTextureResources(mDefaultWritableResidentResources,
+                                                   seenDefaultWritable, texView);
+                    } else {
+                        AddDefaultTextureResources(mDefaultReadResidentResources, seenDefaultRead,
+                                                   texView);
+                    }
                 }
             },
             [&](Ref<SamplerBase> sampler) {
                 Sampler* samp = ToBackend(sampler.Get());
                 id<MTLSamplerState> mtlSampler = samp->GetMTLSamplerState();
                 rawSlots[slot] = (mtlSampler != nil) ? [mtlSampler gpuResourceID]._impl : 0;
+            },
+            [&](Ref<BufferBase> buffer) {
+                Buffer* buf = ToBackend(buffer.Get());
+                id<MTLBuffer> mtlBuffer = buf->IsDestroyed() ? nil : buf->GetMTLBuffer();
+                rawSlots[slot] = (mtlBuffer != nil) ? [mtlBuffer gpuAddress] : 0;
+                if (mtlBuffer != nil) {
+                    if (ResourceTableDefaultResources::GetOrder()[i] ==
+                        tint::ResourceType::kStorageBuffer_read_write) {
+                        if (seenDefaultWritable.insert(mtlBuffer).second) {
+                            mDefaultWritableResidentResources.push_back(mtlBuffer);
+                        }
+                    } else {
+                        if (seenDefaultRead.insert(mtlBuffer).second) {
+                            mDefaultReadResidentResources.push_back(mtlBuffer);
+                        }
+                    }
+                }
             });
     }
 
@@ -104,10 +151,18 @@ void ResourceTable::DestroyImpl(DestroyReason reason) {
     ResourceTableBase::DestroyImpl(reason);
     mTableBuffer = nullptr;
     mSyncEvent = nullptr;
-    mDefaultResidentResources.clear();
+    mDefaultReadResidentResources.clear();
+    mDefaultWritableResidentResources.clear();
     mReferencedTextureViews.clear();
+    mReferencedBuffers.clear();
+    mHiddenTextures.clear();
+    mHiddenBuffers.clear();
     mActiveTextures.clear();
-    mResidentMTLResources.clear();
+    mActiveBuffers.clear();
+    mResidentReadResources.clear();
+    mResidentWritableResources.clear();
+    mLastUsageGeneration = 0;
+    mResidentResourcesDirty = true;
 }
 
 void ResourceTable::SetLabelImpl() {
@@ -116,20 +171,45 @@ void ResourceTable::SetLabelImpl() {
 
 MaybeError ResourceTable::ApplyPendingUpdates(
     CommandRecordingContext* commandContext,
-    const absl::flat_hash_set<TextureBase*>& writableTextures) {
+    const absl::flat_hash_set<TextureBase*>& writableTextures,
+    const absl::flat_hash_set<BufferBase*>& writableBuffers,
+    bool* outDidEmitSync) {
+    if (outDidEmitSync != nullptr) {
+        *outDidEmitSync = false;
+    }
+    if (mHiddenTextures != writableTextures) {
+        mHiddenTextures = writableTextures;
+        mResidentResourcesDirty = true;
+    }
+    if (mHiddenBuffers != writableBuffers) {
+        mHiddenBuffers = writableBuffers;
+        mResidentResourcesDirty = true;
+    }
     return ApplyDirtySlotUpdatesWith(
-        writableTextures,
+        writableTextures, writableBuffers,
         [&](const std::vector<MetadataUpdate>& metadataUpdates,
             const std::vector<ResourceDiff>& resourceDiffs,
-            const absl::flat_hash_set<raw_ptr<TextureBase>>& texturesToTransition) -> MaybeError {
+            const absl::flat_hash_set<raw_ptr<TextureBase>>& texturesToTransition,
+            const absl::flat_hash_set<raw_ptr<BufferBase>>& buffersToTransition) -> MaybeError {
+            bool didEmitSync = false;
             if (!texturesToTransition.empty()) {
                 DAWN_TRY(TransitionResources(commandContext, texturesToTransition));
+                didEmitSync = true;
+            }
+            if (!buffersToTransition.empty()) {
+                if (TransitionBuffers(commandContext, buffersToTransition)) {
+                    didEmitSync = true;
+                }
             }
             if (!metadataUpdates.empty()) {
                 DAWN_TRY(UpdateMetadataBuffer(commandContext, metadataUpdates));
+                didEmitSync = true;
             }
             if (!resourceDiffs.empty()) {
                 DAWN_TRY(UpdateResourceBindings(resourceDiffs));
+            }
+            if (outDidEmitSync != nullptr) {
+                *outDidEmitSync = didEmitSync;
             }
             return {};
         });
@@ -138,7 +218,7 @@ MaybeError ResourceTable::ApplyPendingUpdates(
 MaybeError ResourceTable::ApplyPendingUpdates(Device* device) {
     CommandRecordingContext* commandContext =
         ToBackend(device->GetQueue())->GetPendingCommandContext();
-    return ApplyPendingUpdates(commandContext, {});
+    return ApplyPendingUpdates(commandContext, {}, {}, nullptr);
 }
 
 MaybeError ResourceTable::TransitionResources(
@@ -151,6 +231,18 @@ MaybeError ResourceTable::TransitionResources(
         textureBackend->SynchronizeTextureBeforeUse(commandContext);
     }
     return {};
+}
+
+bool ResourceTable::TransitionBuffers(CommandRecordingContext* commandContext,
+                                      const absl::flat_hash_set<raw_ptr<BufferBase>>& buffers) {
+    bool anyZeroInitialized = false;
+    for (const auto& buffer : buffers) {
+        Buffer* bufferBackend = ToBackend(buffer);
+        if (bufferBackend->EnsureDataInitialized(commandContext)) {
+            anyZeroInitialized = true;
+        }
+    }
+    return anyZeroInitialized;
 }
 
 MaybeError ResourceTable::UpdateMetadataBuffer(CommandRecordingContext* commandContext,
@@ -195,20 +287,34 @@ MaybeError ResourceTable::UpdateResourceBindings(const std::vector<ResourceDiff>
 
     for (const ResourceDiff& diff : diffs) {
         uint32_t slot = uint32_t{diff.slot};
+        bool isUserSlot = diff.slot < GetAPISize();
 
-        // Remove old texture reference if present
+        // Remove old resource reference if present
         MatchVariant(
             diff.removed, [](std::monostate) {},
             [&](Ref<TextureViewBase> view) {
-                auto it = mReferencedTextureViews.find(view);
-                if (it != mReferencedTextureViews.end()) {
-                    if (--it->second == 0) {
-                        mReferencedTextureViews.erase(it);
+                if (isUserSlot) {
+                    auto it = mReferencedTextureViews.find(view);
+                    if (it != mReferencedTextureViews.end()) {
+                        if (--it->second == 0) {
+                            mReferencedTextureViews.erase(it);
+                        }
+                        mResidentResourcesDirty = true;
                     }
-                    mResidentResourcesDirty = true;
                 }
             },
-            [](Ref<SamplerBase>) {});
+            [](Ref<SamplerBase>) {},
+            [&](const BufferBinding& binding) {
+                if (isUserSlot && binding.buffer != nullptr) {
+                    auto it = mReferencedBuffers.find(binding.buffer);
+                    if (it != mReferencedBuffers.end()) {
+                        if (--it->second == 0) {
+                            mReferencedBuffers.erase(it);
+                        }
+                        mResidentResourcesDirty = true;
+                    }
+                }
+            });
 
         // Add new resource
         MatchVariant(
@@ -219,7 +325,7 @@ MaybeError ResourceTable::UpdateResourceBindings(const std::vector<ResourceDiff>
                     texView->GetTexture()->IsDestroyed() ? nil : texView->GetMTLTexture();
                 rawSlots[slot] = (mtlTexture != nil) ? [mtlTexture gpuResourceID]._impl : 0;
 
-                if (!texView->GetTexture()->IsDestroyed()) {
+                if (isUserSlot && !texView->GetTexture()->IsDestroyed()) {
                     mReferencedTextureViews[view]++;
                     mResidentResourcesDirty = true;
                 }
@@ -228,6 +334,17 @@ MaybeError ResourceTable::UpdateResourceBindings(const std::vector<ResourceDiff>
                 Sampler* samp = ToBackend(sampler.Get());
                 id<MTLSamplerState> mtlSampler = samp->GetMTLSamplerState();
                 rawSlots[slot] = (mtlSampler != nil) ? [mtlSampler gpuResourceID]._impl : 0;
+            },
+            [&](const BufferBinding& binding) {
+                Buffer* buf = ToBackend(binding.buffer.Get());
+                id<MTLBuffer> mtlBuffer =
+                    (buf == nullptr || buf->IsDestroyed()) ? nil : buf->GetMTLBuffer();
+                rawSlots[slot] = (mtlBuffer != nil) ? ([mtlBuffer gpuAddress] + binding.offset) : 0;
+
+                if (isUserSlot && buf != nullptr && !buf->IsDestroyed()) {
+                    mReferencedBuffers[binding.buffer]++;
+                    mResidentResourcesDirty = true;
+                }
             });
     }
     return {};
@@ -262,68 +379,160 @@ id<MTLBuffer> ResourceTable::GetMetadataMTLBuffer() const {
 
 void ResourceTable::RebuildResidentResources() const {
     mActiveTextures.clear();
-    mResidentMTLResources.clear();
+    mActiveBuffers.clear();
+    mResidentReadResources.clear();
+    mResidentWritableResources.clear();
 
-    mResidentMTLResources.insert(mResidentMTLResources.end(), mDefaultResidentResources.begin(),
-                                 mDefaultResidentResources.end());
+    mResidentReadResources.insert(mResidentReadResources.end(),
+                                  mDefaultReadResidentResources.begin(),
+                                  mDefaultReadResidentResources.end());
+    mResidentWritableResources.insert(mResidentWritableResources.end(),
+                                      mDefaultWritableResidentResources.begin(),
+                                      mDefaultWritableResidentResources.end());
 
+    absl::flat_hash_set<id<MTLResource>> seenRead(mDefaultReadResidentResources.begin(),
+                                                  mDefaultReadResidentResources.end());
+    absl::flat_hash_set<id<MTLResource>> seenWritable(mDefaultWritableResidentResources.begin(),
+                                                      mDefaultWritableResidentResources.end());
     absl::flat_hash_set<TextureBase*> seenTextures;
-    for (const auto& [view, count] : mReferencedTextureViews) {
-        if (count > 0 && !view->GetTexture()->IsDestroyed()) {
-            TextureView* texView = ToBackend(view.Get());
-            id<MTLTexture> viewMtl = texView->GetMTLTexture();
-            if (viewMtl != nil) {
-                mResidentMTLResources.push_back(viewMtl);
-            }
+    absl::flat_hash_set<BufferBase*> seenBuffers;
 
-            Texture* texture = ToBackend(view->GetTexture());
-            if (seenTextures.insert(texture).second) {
-                mActiveTextures.push_back(texture);
-                Aspect aspects = texture->GetFormat().aspects;
-                const Aspect kNonPlanarAspects{~(Aspect::Plane0 | Aspect::Plane1 | Aspect::Plane2)};
-                for (Aspect plane :
-                     {kNonPlanarAspects, Aspect::Plane0, Aspect::Plane1, Aspect::Plane2}) {
-                    Aspect aspect = aspects & plane;
-                    if (aspect != Aspect::None) {
-                        id<MTLTexture> planeTex = texture->GetMTLTexture(aspect);
-                        if (planeTex != nil && planeTex != viewMtl) {
-                            mResidentMTLResources.push_back(planeTex);
-                        }
-                    }
+    auto AddTextureResources = [](std::vector<id<MTLResource>>& dst,
+                                  absl::flat_hash_set<id<MTLResource>>& seen, TextureView* texView,
+                                  Texture* texture) {
+        id<MTLTexture> viewMtl = texView->GetMTLTexture();
+        if (viewMtl != nil && seen.insert(viewMtl).second) {
+            dst.push_back(viewMtl);
+        }
+        Aspect aspects = texture->GetFormat().aspects;
+        const Aspect kNonPlanarAspects{~(Aspect::Plane0 | Aspect::Plane1 | Aspect::Plane2)};
+        for (Aspect plane : {kNonPlanarAspects, Aspect::Plane0, Aspect::Plane1, Aspect::Plane2}) {
+            Aspect aspect = aspects & plane;
+            if (aspect != Aspect::None) {
+                id<MTLTexture> planeTex = texture->GetMTLTexture(aspect);
+                if (planeTex != nil && seen.insert(planeTex).second) {
+                    dst.push_back(planeTex);
+                }
+            }
+        }
+    };
+
+    for (const auto& [view, count] : mReferencedTextureViews) {
+        if (count == 0 || view->GetTexture()->IsDestroyed()) {
+            continue;
+        }
+        Texture* texture = ToBackend(view->GetTexture());
+        if (mHiddenTextures.contains(texture)) {
+            continue;
+        }
+        wgpu::ResourceTableUsage usage = GetTextureUsage(texture);
+        if (usage == wgpu::ResourceTableUsage::None) {
+            continue;
+        }
+
+        TextureView* texView = ToBackend(view.Get());
+        bool isStorageView = (view->GetUsage() & wgpu::TextureUsage::StorageBinding) != 0;
+        if (isStorageView) {
+            if (usage == wgpu::ResourceTableUsage::Writable ||
+                usage == wgpu::ResourceTableUsage::WritableUnsynchronized) {
+                AddTextureResources(mResidentWritableResources, seenWritable, texView, texture);
+                if (seenTextures.insert(texture).second) {
+                    mActiveTextures.push_back(texture);
+                }
+            }
+        } else {
+            if (usage == wgpu::ResourceTableUsage::ReadOnly) {
+                AddTextureResources(mResidentReadResources, seenRead, texView, texture);
+                if (seenTextures.insert(texture).second) {
+                    mActiveTextures.push_back(texture);
                 }
             }
         }
     }
+
+    for (const auto& [bufferRef, count] : mReferencedBuffers) {
+        if (count == 0 || bufferRef->IsDestroyed()) {
+            continue;
+        }
+        Buffer* buffer = ToBackend(bufferRef.Get());
+        if (mHiddenBuffers.contains(buffer)) {
+            continue;
+        }
+        wgpu::ResourceTableUsage usage = GetBufferUsage(buffer);
+        if (usage == wgpu::ResourceTableUsage::None) {
+            continue;
+        }
+        id<MTLBuffer> mtlBuffer = buffer->GetMTLBuffer();
+        if (mtlBuffer == nil) {
+            continue;
+        }
+        if (usage == wgpu::ResourceTableUsage::Writable ||
+            usage == wgpu::ResourceTableUsage::WritableUnsynchronized) {
+            if (seenWritable.insert(mtlBuffer).second) {
+                mResidentWritableResources.push_back(mtlBuffer);
+            }
+        } else {
+            if (seenRead.insert(mtlBuffer).second) {
+                mResidentReadResources.push_back(mtlBuffer);
+            }
+        }
+        if (seenBuffers.insert(buffer).second) {
+            mActiveBuffers.push_back(buffer);
+        }
+    }
+
+    mLastUsageGeneration = GetUsageGeneration();
     mResidentResourcesDirty = false;
 }
 
 const std::vector<TextureBase*>& ResourceTable::GetActiveTextures() const {
-    if (mResidentResourcesDirty) {
+    if (mResidentResourcesDirty || mLastUsageGeneration != GetUsageGeneration()) {
         RebuildResidentResources();
     }
     return mActiveTextures;
 }
 
 void ResourceTable::MakeResourcesResident(id<MTLRenderCommandEncoder> encoder) const {
-    if (mResidentResourcesDirty) {
+    if (mResidentResourcesDirty || mLastUsageGeneration != GetUsageGeneration()) {
         RebuildResidentResources();
     }
-    if (!mResidentMTLResources.empty()) {
-        [encoder useResources:mResidentMTLResources.data()
-                        count:mResidentMTLResources.size()
+    for (BufferBase* buffer : mActiveBuffers) {
+        ToBackend(buffer)->TrackUsage();
+    }
+    if (!mResidentReadResources.empty()) {
+        [encoder useResources:mResidentReadResources.data()
+                        count:mResidentReadResources.size()
                         usage:MTLResourceUsageRead
                        stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    }
+    if (!mResidentWritableResources.empty()) {
+        [encoder useResources:mResidentWritableResources.data()
+                        count:mResidentWritableResources.size()
+                        usage:MTLResourceUsageRead
+                       stages:MTLRenderStageVertex];
+        [encoder useResources:mResidentWritableResources.data()
+                        count:mResidentWritableResources.size()
+                        usage:MTLResourceUsageRead | MTLResourceUsageWrite
+                       stages:MTLRenderStageFragment];
     }
 }
 
 void ResourceTable::MakeResourcesResident(id<MTLComputeCommandEncoder> encoder) const {
-    if (mResidentResourcesDirty) {
+    if (mResidentResourcesDirty || mLastUsageGeneration != GetUsageGeneration()) {
         RebuildResidentResources();
     }
-    if (!mResidentMTLResources.empty()) {
-        [encoder useResources:mResidentMTLResources.data()
-                        count:mResidentMTLResources.size()
+    for (BufferBase* buffer : mActiveBuffers) {
+        ToBackend(buffer)->TrackUsage();
+    }
+    if (!mResidentReadResources.empty()) {
+        [encoder useResources:mResidentReadResources.data()
+                        count:mResidentReadResources.size()
                         usage:MTLResourceUsageRead];
+    }
+    if (!mResidentWritableResources.empty()) {
+        [encoder useResources:mResidentWritableResources.data()
+                        count:mResidentWritableResources.size()
+                        usage:MTLResourceUsageRead | MTLResourceUsageWrite];
     }
 }
 

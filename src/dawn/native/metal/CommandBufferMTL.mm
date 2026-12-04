@@ -147,29 +147,41 @@ void SampleBufferAttachment<MTLComputePassDescriptor>::SetEndSampleIndex(
 }
 
 template <typename PassDescriptor, typename BeginPass>
-void SetSampleBufferAttachments(PassDescriptor* descriptor, BeginPass* cmd) {
+void SetSampleBufferAttachments(PassDescriptor* descriptor,
+                                BeginPass* cmd,
+                                bool attachStart = true,
+                                bool attachEnd = true) {
     QuerySetBase* querySet = cmd->timestampWrites.querySet.Get();
     if (querySet == nullptr) {
+        return;
+    }
+    QueryIndex beginningOfPassWriteIndex =
+        attachStart ? cmd->timestampWrites.beginningOfPassWriteIndex
+                    : kQuerySetIndexUndefinedTyped;
+    QueryIndex endOfPassWriteIndex =
+        attachEnd ? cmd->timestampWrites.endOfPassWriteIndex : kQuerySetIndexUndefinedTyped;
+    if (beginningOfPassWriteIndex == kQuerySetIndexUndefinedTyped &&
+        endOfPassWriteIndex == kQuerySetIndexUndefinedTyped) {
         return;
     }
     QuerySet* querySetMTL = ToBackend(querySet);
     SampleBufferAttachment<PassDescriptor> sampleBufferAttachment;
     sampleBufferAttachment.SetSampleBuffer(descriptor, querySetMTL->GetCounterSampleBuffer());
 
-    QueryIndex beginningOfPassWriteIndex = cmd->timestampWrites.beginningOfPassWriteIndex;
     sampleBufferAttachment.SetStartSampleIndex(
         descriptor, beginningOfPassWriteIndex != kQuerySetIndexUndefinedTyped
                         ? NSUInteger{querySetMTL->GetSampleIndex(beginningOfPassWriteIndex)}
                         : MTLCounterDontSample);
 
-    QueryIndex endOfPassWriteIndex = cmd->timestampWrites.endOfPassWriteIndex;
     sampleBufferAttachment.SetEndSampleIndex(
         descriptor, endOfPassWriteIndex != kQuerySetIndexUndefinedTyped
                         ? NSUInteger{querySetMTL->GetSampleIndex(endOfPassWriteIndex)}
                         : MTLCounterDontSample);
 }
 
-NSRef<MTLComputePassDescriptor> CreateMTLComputePassDescriptor(BeginComputePassCmd* computePass) {
+NSRef<MTLComputePassDescriptor> CreateMTLComputePassDescriptor(BeginComputePassCmd* computePass,
+                                                               bool attachStart = true,
+                                                               bool attachEnd = true) {
     // Note that this creates a descriptor that's autoreleased so we don't use AcquireNSRef
     NSRef<MTLComputePassDescriptor> descriptorRef =
         [MTLComputePassDescriptor computePassDescriptor];
@@ -179,7 +191,7 @@ NSRef<MTLComputePassDescriptor> CreateMTLComputePassDescriptor(BeginComputePassC
     // access to the same resources, which we may support it later. See crbug.com/425987598
     descriptor.dispatchType = MTLDispatchTypeSerial;
 
-    SetSampleBufferAttachments(descriptor, computePass);
+    SetSampleBufferAttachments(descriptor, computePass, attachStart, attachEnd);
 
     return descriptorRef;
 }
@@ -700,30 +712,40 @@ class BindGroupTracker : public BindGroupTrackerBase<true> {
 
     void Invalidate() {
         mLastAppliedPipeline = nullptr;
+        for (auto stage : IterateStages(kAllStages)) {
+            mBoundTextures[stage].clear();
+            mBoundSamplers[stage].clear();
+        }
     }
 
     template <typename Encoder>
     void Apply(Encoder encoder) {
         BeforeApply();
 
-        uint32_t curBufferIdx = kArgumentBufferSlotMax;
-        for (BindGroupIndex index : mDirtyBindGroupsObjectChangedOrIsDynamic) {
-            BindGroup* group = ToBackend(mBindGroups[index]);
-            auto* layout = ToBackend(mPipeline->GetLayout()->GetBindGroupLayout(index));
+        if (mDirtyBindGroupsObjectChangedOrIsDynamic.any()) {
+            PipelineLayout* pipelineLayout = ToBackend(mPipeline->GetLayout());
+            uint32_t curBufferIdx = kArgumentBufferSlotMax;
+            for (BindGroupIndex index : pipelineLayout->GetBindGroupLayoutsMask()) {
+                auto* layout = ToBackend(pipelineLayout->GetBindGroupLayout(index));
 
-            // Note, both of these buffer index values need to match up to the value set in the
-            // ShaderModuleMTL #argument-buffer-and-dynamic-offsets-buffer-indices
-            uint32_t argumentBufferIdx = curBufferIdx--;
-            // TODO(crbug.com/363031535): The dynamic offsets should all be in a single grouping
-            // which is in the immediates buffer.
-            std::optional<uint32_t> dynamicOffsetsBufferIdx = std::nullopt;
-            if (uint32_t(layout->GetDynamicBufferCount()) > 0u) {
-                dynamicOffsetsBufferIdx = curBufferIdx--;
+                // Note, both of these buffer index values need to match up to the value set in the
+                // ShaderModuleMTL #argument-buffer-and-dynamic-offsets-buffer-indices
+                uint32_t argumentBufferIdx = curBufferIdx--;
+                // TODO(crbug.com/363031535): The dynamic offsets should all be in a single grouping
+                // which is in the immediates buffer.
+                std::optional<uint32_t> dynamicOffsetsBufferIdx = std::nullopt;
+                if (uint32_t(layout->GetDynamicBufferCount()) > 0u) {
+                    dynamicOffsetsBufferIdx = curBufferIdx--;
+                }
+
+                if (!mDirtyBindGroupsObjectChangedOrIsDynamic[index]) {
+                    continue;
+                }
+
+                BindGroup* group = ToBackend(mBindGroups[index]);
+                ApplyBindGroup(encoder, index, group, GetDynamicOffsets(index), pipelineLayout,
+                               argumentBufferIdx, dynamicOffsetsBufferIdx);
             }
-
-            ApplyBindGroup(encoder, index, group, GetDynamicOffsets(index),
-                           ToBackend(mPipeline->GetLayout()), argumentBufferIdx,
-                           dynamicOffsetsBufferIdx);
         }
 
         AfterApply();
@@ -1147,16 +1169,6 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                     DAWN_TRY(LazyClearSyncScope(scope, commandContext));
                 }
                 commandContext->EndBlit();
-                if (!resourceUsage.dispatchUsages.empty() &&
-                    resourceUsage.dispatchUsages[0].resourceTable) {
-                    auto writables = GatherWritableTextures(resourceUsage.dispatchUsages[0]);
-                    ResourceTable* table =
-                        ToBackend(resourceUsage.dispatchUsages[0].resourceTable);
-                    DAWN_TRY(table->ApplyPendingUpdates(commandContext, writables));
-                    commandContext->EndBlit();
-                    table->EncodeSync(commandContext);
-                    table->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
-                }
 
                 DAWN_TRY(EncodeComputePass(commandContext, cmd, resourceUsage));
 
@@ -1183,11 +1195,16 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                 DAWN_TRY(LazyClearSyncScope(resourceUsage, commandContext));
                 commandContext->EndBlit();
                 if (resourceUsage.resourceTable) {
-                    auto writables = GatherWritableTextures(resourceUsage);
+                    auto writableTextures = GatherWritableTextures(resourceUsage);
+                    auto writableBuffers = GatherWritableBuffers(resourceUsage);
                     ResourceTable* table = ToBackend(resourceUsage.resourceTable);
-                    DAWN_TRY(table->ApplyPendingUpdates(commandContext, writables));
+                    bool didEmitSync = false;
+                    DAWN_TRY(table->ApplyPendingUpdates(commandContext, writableTextures,
+                                                        writableBuffers, &didEmitSync));
                     commandContext->EndBlit();
-                    table->EncodeSync(commandContext);
+                    if (didEmitSync) {
+                        table->EncodeSync(commandContext);
+                    }
                     table->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
                 }
 
@@ -1593,6 +1610,19 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                 break;
             }
 
+            case Command::SetResourceTableUsage: {
+                SetResourceTableUsageCmd* cmd = mCommands.NextCommand<SetResourceTableUsageCmd>();
+                cmd->table->ApplyResourceUsage(cmd->texture.Get(), cmd->usage);
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                SetResourceTableBufferUsageCmd* cmd =
+                    mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
+                break;
+            }
+
             default:
                 DAWN_UNREACHABLE();
         }
@@ -1606,61 +1636,260 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
 MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandContext,
                                             BeginComputePassCmd* computePassCmd,
                                             const ComputePassResourceUsage& resourceUsage) {
+    struct FlushedWritables {
+        absl::flat_hash_set<TextureBase*> textures;
+        absl::flat_hash_set<BufferBase*> buffers;
+        bool operator==(const FlushedWritables&) const = default;
+    };
+
     uint64_t currentDispatch = 0;
     ComputePipeline* lastPipeline = nullptr;
     ResourceTable* currentResourceTable = nullptr;
+    absl::flat_hash_map<ResourceTable*, FlushedWritables> flushedTables;
+    absl::flat_hash_set<ResourceTable*> pendingUsageTables;
+
     StorageBufferLengthTracker storageBufferLengths{GetDevice()};
     BindGroupTracker bindGroups(&storageBufferLengths,
                                 GetDevice()->IsToggleEnabled(Toggle::MetalUseArgumentBuffers));
 
-    id<MTLComputeCommandEncoder> encoder;
-    // When counter sampling is supported at stage boundary, begin a configurable compute pass
-    // encoder which is supported since macOS 11.0+ and iOS 14.0+ and set timestamp writes to
-    // compute pass descriptor, otherwise begin a default compute pass encoder, and simulate
-    // timestamp writes using sampleCountersInBuffer API at the beginning and end of compute pass.
-    if (ToBackend(GetDevice())->UseCounterSamplingAtStageBoundary()) {
-        NSRef<MTLComputePassDescriptor> descriptor = CreateMTLComputePassDescriptor(computePassCmd);
-        encoder = commandContext->BeginCompute(descriptor.Get());
+    auto OpenComputeEncoder = [&](bool attachStart,
+                                  bool attachEnd) -> id<MTLComputeCommandEncoder> {
+        id<MTLComputeCommandEncoder> enc;
+        const bool hasStartTs = attachStart && computePassCmd->timestampWrites.querySet != nullptr &&
+                                computePassCmd->timestampWrites.beginningOfPassWriteIndex !=
+                                    kQuerySetIndexUndefinedTyped;
+        const bool hasEndTs = attachEnd && computePassCmd->timestampWrites.querySet != nullptr &&
+                              computePassCmd->timestampWrites.endOfPassWriteIndex !=
+                                  kQuerySetIndexUndefinedTyped;
+        // When counter sampling is supported at stage boundary, begin a configurable compute pass
+        // encoder which is supported since macOS 11.0+ and iOS 14.0+ and set timestamp writes to
+        // compute pass descriptor, otherwise begin a default compute pass encoder, and simulate
+        // timestamp writes using sampleCountersInBuffer API at the beginning and end of compute
+        // pass.
+        if (ToBackend(GetDevice())->UseCounterSamplingAtStageBoundary() &&
+            (hasStartTs || hasEndTs)) {
+            NSRef<MTLComputePassDescriptor> descriptor =
+                CreateMTLComputePassDescriptor(computePassCmd, attachStart, attachEnd);
+            enc = commandContext->BeginCompute(descriptor.Get());
+        } else {
+            enc = commandContext->BeginCompute();
 
-    } else {
-        encoder = commandContext->BeginCompute();
+            if (hasStartTs) {
+                DAWN_ASSERT(ToBackend(GetDevice())->UseCounterSamplingAtCommandBoundary());
 
-        if (computePassCmd->timestampWrites.beginningOfPassWriteIndex !=
-            kQuerySetIndexUndefinedTyped) {
-            DAWN_ASSERT(ToBackend(GetDevice())->UseCounterSamplingAtCommandBoundary());
-
-            QuerySet* querySet = ToBackend(computePassCmd->timestampWrites.querySet.Get());
-            [encoder sampleCountersInBuffer:querySet->GetCounterSampleBuffer()
+                QuerySet* querySet = ToBackend(computePassCmd->timestampWrites.querySet.Get());
+                [enc sampleCountersInBuffer:querySet->GetCounterSampleBuffer()
                               atSampleIndex:NSUInteger(querySet->GetSampleIndex(
                                                 computePassCmd->timestampWrites
                                                     .beginningOfPassWriteIndex))
                                 withBarrier:YES];
+            }
         }
-    }
-    SetDebugName(GetDevice(), encoder, "Dawn_ComputePassEncoder", computePassCmd->label);
+        SetDebugName(GetDevice(), enc, "Dawn_ComputePassEncoder", computePassCmd->label);
+        return enc;
+    };
 
+    // Lazily open the Metal compute command encoder on the first dispatch/timestamp/end-with-ts so
+    // pass-level SetResourceUsage commands before Dispatch 0 apply without creating an empty
+    // compute encoder or redundant MTLSharedEvent signals.
+    id<MTLComputeCommandEncoder> encoder = nil;
+    std::vector<NSRef<NSString>> debugGroupStack;
+    std::vector<NSRef<NSString>> pendingDebugMarkers;
+
+    ResourceTable* boundResourceTable = nullptr;
+    uint64_t boundResourceTableGen = 0;
     auto ApplyResourceTableCompute = [&]() {
         if (lastPipeline != nullptr && lastPipeline->GetLayout()->UsesResourceTable()) {
             DAWN_ASSERT(currentResourceTable != nullptr);
-            id<MTLBuffer> tableBuf = currentResourceTable->GetTableBuffer();
-            id<MTLBuffer> metaBuf = currentResourceTable->GetMetadataBuffer();
-            [encoder setBuffer:tableBuf offset:0 atIndex:kResourceTableBufferSlot];
-            [encoder setBuffer:metaBuf offset:0 atIndex:kResourceTableMetadataBufferSlot];
-            currentResourceTable->MakeResourcesResident(encoder);
-            currentResourceTable->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
+            const uint64_t usageGen = currentResourceTable->GetUsageGeneration();
+            if (boundResourceTable != currentResourceTable || boundResourceTableGen != usageGen) {
+                id<MTLBuffer> tableBuf = currentResourceTable->GetTableBuffer();
+                id<MTLBuffer> metaBuf = currentResourceTable->GetMetadataBuffer();
+                [encoder setBuffer:tableBuf offset:0 atIndex:kResourceTableBufferSlot];
+                [encoder setBuffer:metaBuf offset:0 atIndex:kResourceTableMetadataBufferSlot];
+                currentResourceTable->MakeResourcesResident(encoder);
+                currentResourceTable->SetLastUsageSerial(
+                    GetDevice()->GetQueue()->GetPendingCommandSerial());
+                boundResourceTable = currentResourceTable;
+                boundResourceTableGen = usageGen;
+            }
         }
     };
 
-    Command type;
     ImmediateTracker<ComputeImmediatesTracker, id<MTLComputeCommandEncoder>> immediates = {};
+    bool anyDispatchEncoded = false;
+
+    auto CloseActiveEncoder = [&]() {
+        if (encoder == nil) {
+            return;
+        }
+        for (size_t i = 0; i < debugGroupStack.size(); ++i) {
+            [encoder popDebugGroup];
+        }
+        commandContext->EndCompute();
+        encoder = nil;
+    };
+
+    auto EnsureEncoderOpen = [&](bool attachStart, bool attachEnd) {
+        if (encoder != nil) {
+            return;
+        }
+        encoder = OpenComputeEncoder(attachStart, attachEnd);
+        for (const NSRef<NSString>& label : debugGroupStack) {
+            [encoder pushDebugGroup:label.Get()];
+        }
+        for (const NSRef<NSString>& marker : pendingDebugMarkers) {
+            [encoder insertDebugSignpost:marker.Get()];
+        }
+        pendingDebugMarkers.clear();
+        if (lastPipeline) {
+            lastPipeline->Encode(encoder);
+        }
+        bindGroups.Invalidate();
+        storageBufferLengths.Invalidate();
+        immediates.Invalidate();
+        boundResourceTable = nullptr;
+    };
+
+    auto FlushTable = [&](ResourceTable* table, FlushedWritables writables) -> MaybeError {
+        bool didEmitSync = false;
+        DAWN_TRY(table->ApplyPendingUpdates(commandContext, writables.textures, writables.buffers,
+                                            &didEmitSync));
+        commandContext->EndBlit();
+        if (didEmitSync) {
+            table->EncodeSync(commandContext);
+        }
+        table->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
+        flushedTables[table] = std::move(writables);
+        pendingUsageTables.erase(table);
+        return {};
+    };
+
+    auto FindNextWritablesForTable =
+        [&](ResourceTable* table, uint64_t fromDispatch, FlushedWritables* outWritables) -> bool {
+        for (uint64_t idx = fromDispatch; idx < resourceUsage.dispatchUsages.size(); ++idx) {
+            const auto& futureScope = resourceUsage.dispatchUsages[idx];
+            if (futureScope.resourceTable && ToBackend(futureScope.resourceTable) == table) {
+                outWritables->textures = GatherWritableTextures(futureScope);
+                outWritables->buffers = GatherWritableBuffers(futureScope);
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto FlushResourceTableForDispatch = [&]() -> MaybeError {
+        if (currentDispatch >= resourceUsage.dispatchUsages.size()) {
+            EnsureEncoderOpen(!anyDispatchEncoded, true);
+            return {};
+        }
+
+        if (encoder == nil) {
+            // First open of the compute encoder: all leading SetResourceUsage / SetBufferUsage
+            // commands have already updated their tables, so flush each distinct ResourceTable
+            // used in this pass once (using its first-use writable set) before opening Encoder 0.
+            std::vector<ResourceTable*> tablesToFlush;
+            absl::flat_hash_map<ResourceTable*, FlushedWritables> firstWritables;
+            for (uint64_t idx = currentDispatch; idx < resourceUsage.dispatchUsages.size(); ++idx) {
+                const auto& futureScope = resourceUsage.dispatchUsages[idx];
+                if (futureScope.resourceTable != nullptr) {
+                    ResourceTable* rt = ToBackend(futureScope.resourceTable);
+                    auto [it, inserted] = firstWritables.try_emplace(rt);
+                    if (inserted) {
+                        it->second.textures = GatherWritableTextures(futureScope);
+                        it->second.buffers = GatherWritableBuffers(futureScope);
+                        tablesToFlush.push_back(rt);
+                    }
+                }
+            }
+            for (ResourceTable* rt : tablesToFlush) {
+                DAWN_TRY(FlushTable(rt, std::move(firstWritables[rt])));
+            }
+            // Also flush any table touched by leading usage updates even if not bound later.
+            std::vector<ResourceTable*> extraUsageTables(pendingUsageTables.begin(),
+                                                         pendingUsageTables.end());
+            for (ResourceTable* rt : extraUsageTables) {
+                DAWN_TRY(FlushTable(rt, {}));
+            }
+            EnsureEncoderOpen(!anyDispatchEncoded, true);
+            return {};
+        }
+
+        const auto& scope = resourceUsage.dispatchUsages[currentDispatch];
+        ResourceTable* table = scope.resourceTable ? ToBackend(scope.resourceTable) : nullptr;
+        if (table == nullptr) {
+            if (!pendingUsageTables.empty()) {
+                std::vector<std::pair<ResourceTable*, FlushedWritables>> dueTables;
+                for (ResourceTable* pendingRt : pendingUsageTables) {
+                    FlushedWritables nextWritables;
+                    if (FindNextWritablesForTable(pendingRt, currentDispatch + 1, &nextWritables)) {
+                        dueTables.emplace_back(pendingRt, std::move(nextWritables));
+                    }
+                }
+                if (!dueTables.empty()) {
+                    CloseActiveEncoder();
+                    for (auto& [pendingRt, nextWritables] : dueTables) {
+                        DAWN_TRY(FlushTable(pendingRt, std::move(nextWritables)));
+                    }
+                    EnsureEncoderOpen(!anyDispatchEncoded, true);
+                }
+            }
+            return {};
+        }
+
+        FlushedWritables writables{GatherWritableTextures(scope), GatherWritableBuffers(scope)};
+        auto flushedIt = flushedTables.find(table);
+        const bool sameFlushedSet =
+            (flushedIt != flushedTables.end()) && (flushedIt->second == writables);
+        const bool usageDirty = pendingUsageTables.contains(table);
+        const bool hasPending =
+            sameFlushedSet
+                ? table->HasPendingUpdatesFor(flushedIt->second.textures, flushedIt->second.buffers)
+                : table->HasPendingUpdates();
+        const bool tableDirty = !sameFlushedSet || usageDirty || hasPending;
+        const bool needsAutoStorageBarrier =
+            currentDispatch > 0 && table->HasSynchronizedWritableResources();
+        if (!tableDirty) {
+            if (needsAutoStorageBarrier) {
+                [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+            }
+            return {};
+        }
+
+        CloseActiveEncoder();
+        DAWN_TRY(FlushTable(table, std::move(writables)));
+        // While the compute encoder is closed, also flush any other pending usage-updated
+        // tables that will be referenced by remaining dispatches in this pass.
+        if (!pendingUsageTables.empty()) {
+            std::vector<std::pair<ResourceTable*, FlushedWritables>> extraDue;
+            for (ResourceTable* pendingRt : pendingUsageTables) {
+                FlushedWritables nextWritables;
+                if (FindNextWritablesForTable(pendingRt, currentDispatch + 1, &nextWritables)) {
+                    extraDue.emplace_back(pendingRt, std::move(nextWritables));
+                }
+            }
+            for (auto& [pendingRt, nextWritables] : extraDue) {
+                DAWN_TRY(FlushTable(pendingRt, std::move(nextWritables)));
+            }
+        }
+        EnsureEncoderOpen(!anyDispatchEncoded, true);
+        return {};
+    };
+
+    Command type;
     while (mCommands.NextCommandId(&type)) {
         switch (type) {
             case Command::EndComputePass: {
                 mCommands.NextCommand<EndComputePassCmd>();
 
-                // Simulate timestamp write at the end of render pass if it does not support
+                if (encoder == nil && computePassCmd->timestampWrites.querySet != nullptr) {
+                    EnsureEncoderOpen(true, true);
+                }
+
+                // Simulate timestamp write at the end of compute pass if it does not support
                 // counter sampling at stage boundary.
-                if (ToBackend(GetDevice())->UseCounterSamplingAtCommandBoundary() &&
+                if (encoder != nil &&
+                    ToBackend(GetDevice())->UseCounterSamplingAtCommandBoundary() &&
                     computePassCmd->timestampWrites.endOfPassWriteIndex !=
                         kQuerySetIndexUndefinedTyped) {
                     DAWN_ASSERT(!ToBackend(GetDevice())->UseCounterSamplingAtStageBoundary());
@@ -1674,7 +1903,7 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                 }
                 UpdateQueryAvailability(computePassCmd->timestampWrites);
 
-                commandContext->EndCompute();
+                CloseActiveEncoder();
                 return {};
             }
 
@@ -1687,27 +1916,7 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                     break;
                 }
 
-                if (currentDispatch > 0 &&
-                    currentDispatch < resourceUsage.dispatchUsages.size() &&
-                    resourceUsage.dispatchUsages[currentDispatch].resourceTable) {
-                    const auto& scope = resourceUsage.dispatchUsages[currentDispatch];
-                    auto writables = GatherWritableTextures(scope);
-                    commandContext->EndCompute();
-                    ResourceTable* table = ToBackend(scope.resourceTable);
-                    DAWN_TRY(table->ApplyPendingUpdates(commandContext, writables));
-                    commandContext->EndBlit();
-                    table->EncodeSync(commandContext);
-                    table->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
-                    encoder = commandContext->BeginCompute();
-                    SetDebugName(GetDevice(), encoder, "Dawn_ComputePassEncoder",
-                                 computePassCmd->label);
-                    if (lastPipeline) {
-                        lastPipeline->Encode(encoder);
-                    }
-                    bindGroups.Invalidate();
-                    storageBufferLengths.Invalidate();
-                    immediates.Invalidate();
-                }
+                DAWN_TRY(FlushResourceTableForDispatch());
 
                 bindGroups.Apply(encoder);
                 storageBufferLengths.Apply(lastPipeline);
@@ -1718,6 +1927,7 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
 
                 [encoder dispatchThreadgroups:MTLSizeMake(dispatch->x, dispatch->y, dispatch->z)
                         threadsPerThreadgroup:lastPipeline->GetLocalWorkGroupSize()];
+                anyDispatchEncoded = true;
                 currentDispatch++;
                 break;
             }
@@ -1725,27 +1935,7 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
             case Command::DispatchIndirect: {
                 DispatchIndirectCmd* dispatch = mCommands.NextCommand<DispatchIndirectCmd>();
 
-                if (currentDispatch > 0 &&
-                    currentDispatch < resourceUsage.dispatchUsages.size() &&
-                    resourceUsage.dispatchUsages[currentDispatch].resourceTable) {
-                    const auto& scope = resourceUsage.dispatchUsages[currentDispatch];
-                    auto writables = GatherWritableTextures(scope);
-                    commandContext->EndCompute();
-                    ResourceTable* table = ToBackend(scope.resourceTable);
-                    DAWN_TRY(table->ApplyPendingUpdates(commandContext, writables));
-                    commandContext->EndBlit();
-                    table->EncodeSync(commandContext);
-                    table->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
-                    encoder = commandContext->BeginCompute();
-                    SetDebugName(GetDevice(), encoder, "Dawn_ComputePassEncoder",
-                                 computePassCmd->label);
-                    if (lastPipeline) {
-                        lastPipeline->Encode(encoder);
-                    }
-                    bindGroups.Invalidate();
-                    storageBufferLengths.Invalidate();
-                    immediates.Invalidate();
-                }
+                DAWN_TRY(FlushResourceTableForDispatch());
 
                 bindGroups.Apply(encoder);
                 storageBufferLengths.Apply(lastPipeline);
@@ -1761,6 +1951,7 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                     dispatchThreadgroupsWithIndirectBuffer:indirectBuffer
                                       indirectBufferOffset:dispatch->indirectOffset
                                      threadsPerThreadgroup:lastPipeline->GetLocalWorkGroupSize()];
+                anyDispatchEncoded = true;
                 currentDispatch++;
                 break;
             }
@@ -1773,7 +1964,9 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                 immediates.OnSetPipeline(lastPipeline);
                 storageBufferLengths.OnSetPipeline(lastPipeline);
 
-                lastPipeline->Encode(encoder);
+                if (encoder != nil) {
+                    lastPipeline->Encode(encoder);
+                }
                 break;
             }
 
@@ -1799,21 +1992,32 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
             case Command::InsertDebugMarker: {
                 InsertDebugMarkerCmd* cmd = mCommands.NextCommand<InsertDebugMarkerCmd>();
                 NSRef<NSString> label = NextNSString(&mCommands, cmd->length);
-                [encoder insertDebugSignpost:label.Get()];
+                if (encoder != nil) {
+                    [encoder insertDebugSignpost:label.Get()];
+                } else {
+                    pendingDebugMarkers.push_back(std::move(label));
+                }
                 break;
             }
 
             case Command::PopDebugGroup: {
                 mCommands.NextCommand<PopDebugGroupCmd>();
-
-                [encoder popDebugGroup];
+                if (!debugGroupStack.empty()) {
+                    debugGroupStack.pop_back();
+                }
+                if (encoder != nil) {
+                    [encoder popDebugGroup];
+                }
                 break;
             }
 
             case Command::PushDebugGroup: {
                 PushDebugGroupCmd* cmd = mCommands.NextCommand<PushDebugGroupCmd>();
                 NSRef<NSString> label = NextNSString(&mCommands, cmd->length);
-                [encoder pushDebugGroup:label.Get()];
+                if (encoder != nil) {
+                    [encoder pushDebugGroup:label.Get()];
+                }
+                debugGroupStack.push_back(std::move(label));
                 break;
             }
 
@@ -1821,6 +2025,7 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                 WriteTimestampCmd* cmd = mCommands.NextCommand<WriteTimestampCmd>();
                 QuerySet* querySet = ToBackend(cmd->querySet.Get());
 
+                EnsureEncoderOpen(!anyDispatchEncoded, true);
                 [encoder
                     sampleCountersInBuffer:querySet->GetCounterSampleBuffer()
                              atSampleIndex:NSUInteger(querySet->GetSampleIndex(cmd->queryIndex))
@@ -1833,6 +2038,27 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
             case Command::SetResourceTable: {
                 SetResourceTableCmd* cmd = mCommands.NextCommand<SetResourceTableCmd>();
                 currentResourceTable = ToBackend(cmd->table.Get());
+                break;
+            }
+
+            case Command::SetResourceTableUsage: {
+                SetResourceTableUsageCmd* cmd = mCommands.NextCommand<SetResourceTableUsageCmd>();
+                const uint64_t prevGen = cmd->table->GetUsageGeneration();
+                cmd->table->ApplyResourceUsage(cmd->texture.Get(), cmd->usage);
+                if (cmd->table->GetUsageGeneration() != prevGen) {
+                    pendingUsageTables.insert(ToBackend(cmd->table.Get()));
+                }
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                SetResourceTableBufferUsageCmd* cmd =
+                    mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                const uint64_t prevGen = cmd->table->GetUsageGeneration();
+                cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
+                if (cmd->table->GetUsageGeneration() != prevGen) {
+                    pendingUsageTables.insert(ToBackend(cmd->table.Get()));
+                }
                 break;
             }
 
@@ -1856,6 +2082,7 @@ MaybeError CommandBuffer::EncodeRenderPass(
     bool enableVertexPulling = GetDevice()->IsToggleEnabled(Toggle::MetalEnableVertexPulling);
     RenderPipeline* lastPipeline = nullptr;
     ResourceTable* currentResourceTable = nullptr;
+    ResourceTable* boundResourceTable = nullptr;
     id<MTLBuffer> indexBuffer = nullptr;
     size_t indexBufferBaseOffset = 0;
     MTLIndexType indexBufferType;
@@ -1865,14 +2092,18 @@ MaybeError CommandBuffer::EncodeRenderPass(
     auto ApplyResourceTableRender = [&]() {
         if (lastPipeline != nullptr && lastPipeline->GetLayout()->UsesResourceTable()) {
             DAWN_ASSERT(currentResourceTable != nullptr);
-            id<MTLBuffer> tableBuf = currentResourceTable->GetTableBuffer();
-            id<MTLBuffer> metaBuf = currentResourceTable->GetMetadataBuffer();
-            [encoder setVertexBuffer:tableBuf offset:0 atIndex:kResourceTableBufferSlot];
-            [encoder setFragmentBuffer:tableBuf offset:0 atIndex:kResourceTableBufferSlot];
-            [encoder setVertexBuffer:metaBuf offset:0 atIndex:kResourceTableMetadataBufferSlot];
-            [encoder setFragmentBuffer:metaBuf offset:0 atIndex:kResourceTableMetadataBufferSlot];
-            currentResourceTable->MakeResourcesResident(encoder);
-            currentResourceTable->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
+            if (boundResourceTable != currentResourceTable) {
+                id<MTLBuffer> tableBuf = currentResourceTable->GetTableBuffer();
+                id<MTLBuffer> metaBuf = currentResourceTable->GetMetadataBuffer();
+                [encoder setVertexBuffer:tableBuf offset:0 atIndex:kResourceTableBufferSlot];
+                [encoder setFragmentBuffer:tableBuf offset:0 atIndex:kResourceTableBufferSlot];
+                [encoder setVertexBuffer:metaBuf offset:0 atIndex:kResourceTableMetadataBufferSlot];
+                [encoder setFragmentBuffer:metaBuf offset:0 atIndex:kResourceTableMetadataBufferSlot];
+                currentResourceTable->MakeResourcesResident(encoder);
+                currentResourceTable->SetLastUsageSerial(
+                    GetDevice()->GetQueue()->GetPendingCommandSerial());
+                boundResourceTable = currentResourceTable;
+            }
         }
     };
 

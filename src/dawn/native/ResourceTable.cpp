@@ -27,8 +27,10 @@
 
 #include "src/dawn/native/ResourceTable.h"
 
+#include <limits>
 #include <utility>
 
+#include "dawn/native/ValidationUtils_autogen.h"
 #include "src/dawn/common/Enumerator.h"
 #include "src/dawn/common/MatchVariant.h"
 #include "src/dawn/common/Range.h"
@@ -43,6 +45,45 @@
 namespace dawn::native {
 
 namespace {
+
+bool ComputeSlotVisible(bool baseVisible, wgpu::ResourceTableUsage usage, bool isStorageSlot) {
+    if (!baseVisible) {
+        return false;
+    }
+    switch (usage) {
+        case wgpu::ResourceTableUsage::None:
+            return false;
+        case wgpu::ResourceTableUsage::ReadOnly:
+            return !isStorageSlot;
+        case wgpu::ResourceTableUsage::Writable:
+        case wgpu::ResourceTableUsage::WritableUnsynchronized:
+            return isStorageSlot;
+    }
+    DAWN_UNREACHABLE();
+}
+
+tint::ResourceType ComputeBufferTypeId(wgpu::ResourceTableUsage usage, bool visible) {
+    if (!visible) {
+        return tint::ResourceType::kEmpty;
+    }
+    switch (usage) {
+        case wgpu::ResourceTableUsage::None:
+            return tint::ResourceType::kEmpty;
+        case wgpu::ResourceTableUsage::ReadOnly:
+            return tint::ResourceType::kStorageBuffer_read;
+        case wgpu::ResourceTableUsage::Writable:
+        case wgpu::ResourceTableUsage::WritableUnsynchronized:
+            return tint::ResourceType::kStorageBuffer_read_write;
+    }
+    DAWN_UNREACHABLE();
+}
+
+bool SameVisibilityAndResidency(wgpu::ResourceTableUsage a, wgpu::ResourceTableUsage b) {
+    return (a == wgpu::ResourceTableUsage::Writable &&
+            b == wgpu::ResourceTableUsage::WritableUnsynchronized) ||
+           (a == wgpu::ResourceTableUsage::WritableUnsynchronized &&
+            b == wgpu::ResourceTableUsage::Writable);
+}
 
 // Helper to retrieve a Ref<T> out of a variant. Returns an empty Ref if the variant doesn't hold
 // Ref<T>, otherwise it returns the variant value.
@@ -64,9 +105,38 @@ MaybeValError ValidateBindingResource(const DeviceBase* device, const BindingRes
     DAWN_INVALID_IF(resourceCount != 1,
                     "%i resources are specified (when there must be exactly 1).", resourceCount);
 
-    if (resource->buffer != nullptr) {
-        // TODO(https://issues.chromium.org/473444515): Support buffers in FullResourceTable.
-        return DAWN_VALIDATION_ERROR("Buffers are not supported.");
+    if (BufferBase* buffer = resource->buffer) {
+        DAWN_INVALID_IF(
+            !device->HasFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable),
+            "Storage buffers in a resource table require the %s feature enabled.",
+            wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+        DAWN_TRY(device->ValidateObject(buffer));
+        DAWN_INVALID_IF(!(buffer->GetUsage() & wgpu::BufferUsage::Storage),
+                        "Buffer %s usage (%s) does not include %s.", buffer, buffer->GetUsage(),
+                        wgpu::BufferUsage::Storage);
+
+        uint64_t bufferSize = buffer->GetSize();
+        DAWN_INVALID_IF(resource->offset > bufferSize,
+                        "Buffer %s binding offset (%u) exceeds buffer size (%u).", buffer,
+                        resource->offset, bufferSize);
+        DAWN_INVALID_IF(resource->offset % 4 != 0,
+                        "Buffer %s binding offset (%u) is not a multiple of 4.", buffer,
+                        resource->offset);
+
+        uint64_t effectiveSize =
+            (resource->size == wgpu::kWholeSize) ? (bufferSize - resource->offset) : resource->size;
+        DAWN_INVALID_IF(effectiveSize < 4,
+                        "Buffer %s binding size (%u) must be at least 4 bytes.", buffer,
+                        effectiveSize);
+        DAWN_INVALID_IF(effectiveSize % 4 != 0,
+                        "Buffer %s binding size (%u) is not a multiple of 4.", buffer,
+                        effectiveSize);
+        DAWN_INVALID_IF(effectiveSize > bufferSize - resource->offset,
+                        "Buffer %s binding range [%u, %u) exceeds buffer size (%u).", buffer,
+                        resource->offset, resource->offset + effectiveSize, bufferSize);
+        DAWN_INVALID_IF(effectiveSize > std::numeric_limits<uint32_t>::max(),
+                        "Buffer %s binding size (%u) exceeds maximum 32-bit byte length.", buffer,
+                        effectiveSize);
     } else if (TextureViewBase* view = resource->textureView) {
         // TODO(https://issues.chromium.org/473444515): Support texel buffers in FullResourceTable.
         DAWN_TRY(device->ValidateObject(view));
@@ -75,12 +145,38 @@ MaybeValError ValidateBindingResource(const DeviceBase* device, const BindingRes
         DAWN_INVALID_IF(!HasOneBit(aspect),
                         "Multiple aspects (%s) selected in %s. Expected only 1.", aspect, view);
 
-        // TODO(https://issues.chromium.org/473444515): Support storage textures in
-        // FullResourceTable
-        DAWN_INVALID_IF(
-            (view->GetUsage() & kTextureViewOnlyUsages) != wgpu::TextureUsage::TextureBinding,
-            "%s's usages (%s) are not exactly %s.", view, view->GetUsage() & kTextureViewOnlyUsages,
-            wgpu::TextureUsage::TextureBinding);
+        wgpu::TextureUsage viewUsage = view->GetUsage() & kTextureViewOnlyUsages;
+        if (viewUsage == wgpu::TextureUsage::StorageBinding &&
+            device->HasFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable)) {
+            DAWN_INVALID_IF(view->GetTexture()->IsMultisampledTexture(),
+                            "Multisampled storage texture %s is not supported in a resource table.",
+                            view);
+            DAWN_INVALID_IF(view->GetLevelCount() != 1,
+                            "Storage texture %s mipLevelCount (%u) expected to be 1.", view,
+                            view->GetLevelCount());
+            DAWN_INVALID_IF(!view->IsSwizzleIdentity(),
+                            "Swizzle of storage texture %s must be identity.", view);
+            switch (view->GetDimension()) {
+                case wgpu::TextureViewDimension::e1D:
+                case wgpu::TextureViewDimension::e2D:
+                case wgpu::TextureViewDimension::e2DArray:
+                case wgpu::TextureViewDimension::e3D:
+                    break;
+                default:
+                    return DAWN_VALIDATION_ERROR(
+                        "Storage texture %s dimension (%s) is not supported in a resource table.",
+                        view, view->GetDimension());
+            }
+            const Format& format = view->GetFormat();
+            DAWN_INVALID_IF(
+                !format.SupportsWriteOnlyStorageUsage() && !format.SupportsReadWriteStorageUsage(),
+                "Storage texture %s format (%s) does not support writable storage usage.", view,
+                format.format);
+        } else {
+            DAWN_INVALID_IF(viewUsage != wgpu::TextureUsage::TextureBinding,
+                            "%s's usages (%s) are not exactly %s.", view, viewUsage,
+                            wgpu::TextureUsage::TextureBinding);
+        }
 
         DAWN_INVALID_IF(view->IsYCbCr(), "%s is YCbCr.", view);
     } else if (SamplerBase* sampler = resource->sampler) {
@@ -99,9 +195,12 @@ MaybeValError ValidateResourceTableDescriptor(const DeviceBase* device,
                                               const ResourceTableDescriptor* descriptor) {
     DAWN_CHECK(descriptor);
 
-    DAWN_INVALID_IF(!device->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable),
-                    "Resource table used without the %s feature enabled.",
-                    wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable);
+    DAWN_INVALID_IF(
+        !device->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable) &&
+            !device->HasFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable),
+        "Resource table used without the %s or %s feature enabled.",
+        wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable,
+        wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
 
     DAWN_INVALID_IF(descriptor->nextInChain != nullptr, "nextInChain is not nullptr.");
 
@@ -170,11 +269,12 @@ MaybeError ResourceTableBase::InitializeBase() {
     DeviceBase* device = GetDevice();
 
     // Create a storage buffer that will hold the shader-visible metadata for the dynamic array.
-    uint32_t metadataArrayLength = uint32_t{GetSizeWithDefaultResources()};
+    // Layout: [0] = mAPISize, [1 .. totalSlots] = typeId, [1+totalSlots .. 2*totalSlots] = byte_size.
+    uint32_t totalSlots = uint32_t{GetSizeWithDefaultResources()};
     BufferDescriptor metadataDesc{
         .label = "resource table metadata",
         .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst,
-        .size = sizeof(uint32_t) * (metadataArrayLength + 1),
+        .size = sizeof(uint32_t) * (1 + 2 * totalSlots),
         .mappedAtCreation = true,
     };
     DAWN_TRY_ASSIGN(mMetadataBuffer, device->CreateBuffer(&metadataDesc));
@@ -201,7 +301,12 @@ MaybeError ResourceTableBase::InitializeBase() {
         MatchVariant(
             defaultResource,
             [&](Ref<TextureViewBase> view) { entryContents.textureView = view.Get(); },
-            [&](Ref<SamplerBase> sampler) { entryContents.sampler = sampler.Get(); });
+            [&](Ref<SamplerBase> sampler) { entryContents.sampler = sampler.Get(); },
+            [&](Ref<BufferBase> buffer) {
+                entryContents.buffer = buffer.Get();
+                entryContents.offset = 0;
+                entryContents.size = buffer->GetSize();
+            });
         Update(mAPISize + i, &entryContents);
     }
 
@@ -214,11 +319,18 @@ void ResourceTableBase::DestroyImpl(DestroyReason reason) {
     for (auto [texture, _] : mTextureState) {
         texture->RemoveResourceTableUse(this);
     }
+    for (auto [buffer, _] : mBufferState) {
+        buffer->RemoveResourceTableUse(this);
+    }
 
     mSlots.clear();
     mDirtySlots.clear();
     mTextureState.clear();
+    mBufferState.clear();
+    mTextureUsages.clear();
+    mBufferUsages.clear();
     mDirtyStateTextures.clear();
+    mDirtyStateBuffers.clear();
 
     if (mMetadataBuffer != nullptr) {
         mMetadataBuffer->Destroy();
@@ -234,7 +346,11 @@ void ResourceTableBase::APIDestroy() {
         mSlots.clear();
         mDirtySlots.clear();
         mTextureState.clear();
+        mBufferState.clear();
+        mTextureUsages.clear();
+        mBufferUsages.clear();
         mDirtyStateTextures.clear();
+        mDirtyStateBuffers.clear();
         mDestroyed = true;
     } else {
         Destroy();
@@ -296,11 +412,187 @@ uint32_t ResourceTableBase::APIGetSize() const {
     return uint32_t{mAPISize};
 }
 
+void ResourceTableBase::APISetResourceUsage(TextureBase* texture, wgpu::ResourceTableUsage usage) {
+    if (GetDevice()->ConsumedError(
+            ([&]() -> MaybeValError {
+                DAWN_INVALID_IF(
+                    !GetDevice()->HasFeature(
+                        Feature::ChromiumExperimentalHeterogeneousResourceTable),
+                    "setResourceUsage requires the %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+                DAWN_TRY(GetDevice()->ValidateObject(this));
+                DAWN_INVALID_IF(IsDestroyed(), "%s is destroyed.", this);
+                DAWN_TRY(GetDevice()->ValidateObject(texture));
+                DAWN_TRY(ValidateResourceTableUsage(usage));
+                return {};
+            })(),
+            "validating %s.SetResourceUsage(%s, %s)", this, texture, usage)) {
+        return;
+    }
+
+    ApplyResourceUsage(texture, usage);
+}
+
+void ResourceTableBase::APISetBufferUsage(BufferBase* buffer, wgpu::ResourceTableUsage usage) {
+    if (GetDevice()->ConsumedError(
+            ([&]() -> MaybeValError {
+                DAWN_INVALID_IF(
+                    !GetDevice()->HasFeature(
+                        Feature::ChromiumExperimentalHeterogeneousResourceTable),
+                    "setBufferUsage requires the %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+                DAWN_TRY(GetDevice()->ValidateObject(this));
+                DAWN_INVALID_IF(IsDestroyed(), "%s is destroyed.", this);
+                DAWN_TRY(GetDevice()->ValidateObject(buffer));
+                DAWN_INVALID_IF(!(buffer->GetUsage() & wgpu::BufferUsage::Storage),
+                                "Buffer %s usage (%s) does not include %s.", buffer,
+                                buffer->GetUsage(), wgpu::BufferUsage::Storage);
+                DAWN_TRY(ValidateResourceTableUsage(usage));
+                return {};
+            })(),
+            "validating %s.SetBufferUsage(%s, %s)", this, buffer, usage)) {
+        return;
+    }
+
+    ApplyBufferUsage(buffer, usage);
+}
+
+void ResourceTableBase::ApplyResourceUsage(TextureBase* texture, wgpu::ResourceTableUsage usage) {
+    if (mDestroyed || texture == nullptr || texture->IsDestroyed()) {
+        return;
+    }
+
+    wgpu::ResourceTableUsage prevUsage = GetTextureUsage(texture);
+    if (prevUsage == usage) {
+        return;
+    }
+
+    if (usage == wgpu::ResourceTableUsage::ReadOnly) {
+        mTextureUsages.erase(texture);
+    } else {
+        mTextureUsages[texture] = usage;
+    }
+
+    // Switching between Writable and WritableUnsynchronized keeps identical slot visibility and
+    // Metal residency; only HasSynchronizedWritableResources() changes.
+    if (!SameVisibilityAndResidency(prevUsage, usage)) {
+        ++mUsageGeneration;
+        if (mTextureState.contains(texture)) {
+            mDirtyStateTextures.insert(texture);
+        }
+    }
+}
+
+void ResourceTableBase::ApplyBufferUsage(BufferBase* buffer, wgpu::ResourceTableUsage usage) {
+    if (mDestroyed || buffer == nullptr || buffer->IsDestroyed()) {
+        return;
+    }
+
+    wgpu::ResourceTableUsage prevUsage = GetBufferUsage(buffer);
+    if (prevUsage == usage) {
+        return;
+    }
+
+    if (usage == wgpu::ResourceTableUsage::ReadOnly) {
+        mBufferUsages.erase(buffer);
+    } else {
+        mBufferUsages[buffer] = usage;
+    }
+
+    if (!SameVisibilityAndResidency(prevUsage, usage)) {
+        ++mUsageGeneration;
+        if (mBufferState.contains(buffer)) {
+            mDirtyStateBuffers.insert(buffer);
+        }
+    }
+}
+
+wgpu::ResourceTableUsage ResourceTableBase::GetTextureUsage(const TextureBase* texture) const {
+    auto iter = mTextureUsages.find(texture);
+    if (iter == mTextureUsages.end()) {
+        return wgpu::ResourceTableUsage::ReadOnly;
+    }
+    return iter->second;
+}
+
+wgpu::ResourceTableUsage ResourceTableBase::GetBufferUsage(const BufferBase* buffer) const {
+    auto iter = mBufferUsages.find(buffer);
+    if (iter == mBufferUsages.end()) {
+        return wgpu::ResourceTableUsage::ReadOnly;
+    }
+    return iter->second;
+}
+
+bool ResourceTableBase::HasWritableTextures() const {
+    for (const auto& [texture, usage] : mTextureUsages) {
+        if ((usage == wgpu::ResourceTableUsage::Writable ||
+             usage == wgpu::ResourceTableUsage::WritableUnsynchronized) &&
+            mTextureState.contains(const_cast<TextureBase*>(texture))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ResourceTableBase::HasWritableBuffers() const {
+    for (const auto& [buffer, usage] : mBufferUsages) {
+        if ((usage == wgpu::ResourceTableUsage::Writable ||
+             usage == wgpu::ResourceTableUsage::WritableUnsynchronized) &&
+            mBufferState.contains(const_cast<BufferBase*>(buffer))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ResourceTableBase::HasSynchronizedWritableResources() const {
+    for (const auto& [texture, usage] : mTextureUsages) {
+        if (usage == wgpu::ResourceTableUsage::Writable &&
+            mTextureState.contains(const_cast<TextureBase*>(texture))) {
+            return true;
+        }
+    }
+    for (const auto& [buffer, usage] : mBufferUsages) {
+        if (usage == wgpu::ResourceTableUsage::Writable &&
+            mBufferState.contains(const_cast<BufferBase*>(buffer))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ResourceTableBase::HasPendingUpdates() const {
+    return !mDirtySlots.empty() || !mDirtyStateTextures.empty() || !mDirtyStateBuffers.empty();
+}
+
+bool ResourceTableBase::HasPendingUpdatesFor(
+    const absl::flat_hash_set<TextureBase*>& writableTextures,
+    const absl::flat_hash_set<BufferBase*>& writableBuffers) const {
+    if (!mDirtySlots.empty()) {
+        return true;
+    }
+    for (TextureBase* texture : mDirtyStateTextures) {
+        if (!writableTextures.contains(texture)) {
+            return true;
+        }
+    }
+    for (BufferBase* buffer : mDirtyStateBuffers) {
+        if (!writableBuffers.contains(buffer)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint64_t ResourceTableBase::GetUsageGeneration() const {
+    return mUsageGeneration;
+}
+
 // static
-tint::ResourceType ResourceTableBase::ComputeTypeId(
-    const std::variant<std::monostate, Ref<TextureViewBase>, Ref<SamplerBase>>& resource) {
+tint::ResourceType ResourceTableBase::ComputeTypeId(const Resource& resource) {
     return MatchVariant(
         resource, [&](std::monostate) { return tint::ResourceType::kEmpty; },
+        [&](const BufferBinding&) { return tint::ResourceType::kStorageBuffer_read; },
         [&](const Ref<SamplerBase>& sampler) {
             if (sampler->IsComparison()) {
                 return tint::ResourceType::kSampler_comparison;
@@ -312,6 +604,82 @@ tint::ResourceType ResourceTableBase::ComputeTypeId(
         },
         [&](const Ref<TextureViewBase>& view) {
             const TextureBase* texture = view->GetTexture();
+            if ((view->GetUsage() & wgpu::TextureUsage::StorageBinding) &&
+                !(view->GetUsage() & wgpu::TextureUsage::TextureBinding)) {
+                const Format& format = view->GetFormat();
+                const auto& aspect_info = format.GetAspectInfo(view->GetAspects());
+                bool readWrite = format.SupportsReadWriteStorageUsage();
+                switch (aspect_info.baseType) {
+                    case TextureComponentType::Float:
+                        switch (view->GetDimension()) {
+                            case wgpu::TextureViewDimension::e1D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage1d_f32_read_write
+                                           : tint::ResourceType::kTextureStorage1d_f32_write;
+                            case wgpu::TextureViewDimension::e2D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage2d_f32_read_write
+                                           : tint::ResourceType::kTextureStorage2d_f32_write;
+                            case wgpu::TextureViewDimension::e2DArray:
+                                return readWrite
+                                           ? tint::ResourceType::
+                                                 kTextureStorage2dArray_f32_read_write
+                                           : tint::ResourceType::kTextureStorage2dArray_f32_write;
+                            case wgpu::TextureViewDimension::e3D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage3d_f32_read_write
+                                           : tint::ResourceType::kTextureStorage3d_f32_write;
+                            default:
+                                DAWN_UNREACHABLE();
+                        }
+                    case TextureComponentType::Sint:
+                        switch (view->GetDimension()) {
+                            case wgpu::TextureViewDimension::e1D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage1d_i32_read_write
+                                           : tint::ResourceType::kTextureStorage1d_i32_write;
+                            case wgpu::TextureViewDimension::e2D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage2d_i32_read_write
+                                           : tint::ResourceType::kTextureStorage2d_i32_write;
+                            case wgpu::TextureViewDimension::e2DArray:
+                                return readWrite
+                                           ? tint::ResourceType::
+                                                 kTextureStorage2dArray_i32_read_write
+                                           : tint::ResourceType::kTextureStorage2dArray_i32_write;
+                            case wgpu::TextureViewDimension::e3D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage3d_i32_read_write
+                                           : tint::ResourceType::kTextureStorage3d_i32_write;
+                            default:
+                                DAWN_UNREACHABLE();
+                        }
+                    case TextureComponentType::Uint:
+                        switch (view->GetDimension()) {
+                            case wgpu::TextureViewDimension::e1D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage1d_u32_read_write
+                                           : tint::ResourceType::kTextureStorage1d_u32_write;
+                            case wgpu::TextureViewDimension::e2D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage2d_u32_read_write
+                                           : tint::ResourceType::kTextureStorage2d_u32_write;
+                            case wgpu::TextureViewDimension::e2DArray:
+                                return readWrite
+                                           ? tint::ResourceType::
+                                                 kTextureStorage2dArray_u32_read_write
+                                           : tint::ResourceType::kTextureStorage2dArray_u32_write;
+                            case wgpu::TextureViewDimension::e3D:
+                                return readWrite
+                                           ? tint::ResourceType::kTextureStorage3d_u32_read_write
+                                           : tint::ResourceType::kTextureStorage3d_u32_write;
+                            default:
+                                DAWN_UNREACHABLE();
+                        }
+                    default:
+                        DAWN_UNREACHABLE();
+                }
+            }
             if (texture->IsMultisampledTexture()) {
                 DAWN_CHECK(view->GetDimension() == wgpu::TextureViewDimension::e2D);
 
@@ -482,12 +850,12 @@ void ResourceTableBase::UpdateWithDeviceValidation(ResourceTableSlot slot,
 }
 
 void ResourceTableBase::SetEntry(ResourceTableSlot slot, const BindingResource* contents) {
-    DAWN_CHECK(contents->buffer == nullptr);
     SlotState& state = mSlots[slot];
 
     // Check the current state. If it's already set to the input value, early out.
     if (auto currView = GetRef<TextureViewBase>(state.resource)) {
-        if (currView == contents->textureView) {
+        if (currView == contents->textureView && contents->buffer == nullptr &&
+            contents->sampler == nullptr) {
             return;
         }
 
@@ -500,19 +868,51 @@ void ResourceTableBase::SetEntry(ResourceTableSlot slot, const BindingResource* 
             // If it's the last slot, remove the entry
             if (slots.empty()) {
                 mTextureState.erase(currTexture);
+                if (mTextureUsages.erase(currTexture) > 0) {
+                    ++mUsageGeneration;
+                }
                 // Also remove the mapping of texture to this table
                 currTexture->RemoveResourceTableUse(this);
             }
         }
     } else if (auto sampler = GetRef<SamplerBase>(state.resource)) {
-        if (sampler == contents->sampler) {
+        if (sampler == contents->sampler && contents->buffer == nullptr &&
+            contents->textureView == nullptr) {
             return;
+        }
+    } else if (auto* currBuf = std::get_if<BufferBinding>(&state.resource)) {
+        if (contents->buffer != nullptr) {
+            uint64_t newSize = (contents->size == wgpu::kWholeSize)
+                                   ? (contents->buffer->GetSize() - contents->offset)
+                                   : contents->size;
+            BufferBinding newBinding{contents->buffer, contents->offset, newSize};
+            if (*currBuf == newBinding) {
+                return;
+            }
+        }
+
+        if (slot < mAPISize && currBuf->buffer != nullptr) {
+            BufferBase* oldBuffer = currBuf->buffer.Get();
+            auto iter = mBufferState.find(oldBuffer);
+            if (iter != mBufferState.end()) {
+                auto& slots = iter->second.slots;
+                [[maybe_unused]] const bool erased = slots.erase(slot);
+                DAWN_ASSERT(erased);
+                if (slots.empty()) {
+                    mBufferState.erase(iter);
+                    if (mBufferUsages.erase(oldBuffer) > 0) {
+                        ++mUsageGeneration;
+                    }
+                    oldBuffer->RemoveResourceTableUse(this);
+                }
+            }
         }
     }
 
     // Update to new state
     state.resource = {};
     state.visible = false;
+    state.typeId = tint::ResourceType::kEmpty;
     // Note: state.lastResource is only updated by AcquireDirtySlotUpdates
 
     if (TextureViewBase* inputView = contents->textureView) {
@@ -524,19 +924,49 @@ void ResourceTableBase::SetEntry(ResourceTableSlot slot, const BindingResource* 
             textureState.visible = !inputTexture->IsDestroyed() && inputTexture->HasAccess();
             // Add the mapping to this table on the texture
             inputTexture->AddResourceTableUse(this);
-            // Make it dirty to ensure it gets transitioned
-            mDirtyStateTextures.insert(inputTexture);
         }
+        // Make it dirty to ensure it gets transitioned and slot visibility is reconciled.
+        mDirtyStateTextures.insert(inputTexture);
         [[maybe_unused]] const bool inserted = textureState.slots.insert(slot).second;
         DAWN_ASSERT(inserted);
 
         state.resource = inputView;
-        state.visible = textureState.visible;
+        if (slot >= mAPISize) {
+            state.visible = textureState.visible;
+        } else {
+            bool isStorageSlot = (inputView->GetUsage() & wgpu::TextureUsage::StorageBinding) != 0;
+            state.visible = ComputeSlotVisible(textureState.visible, GetTextureUsage(inputTexture),
+                                               isStorageSlot);
+        }
+        state.typeId = ComputeTypeId(state.resource);
     } else if (SamplerBase* sampler = contents->sampler) {
         state.resource = sampler;
+        state.typeId = ComputeTypeId(state.resource);
+    } else if (BufferBase* inputBuffer = contents->buffer) {
+        uint64_t effectiveSize = (contents->size == wgpu::kWholeSize)
+                                     ? (inputBuffer->GetSize() - contents->offset)
+                                     : contents->size;
+        state.resource = BufferBinding{inputBuffer, contents->offset, effectiveSize};
+        if (slot >= mAPISize) {
+            state.visible = !inputBuffer->IsDestroyed();
+            state.typeId = ResourceTableDefaultResources::GetOrder()[slot - mAPISize];
+        } else {
+            auto [iter, added] = mBufferState.try_emplace(inputBuffer);
+            BufferState& bufferState = iter->second;
+            if (added) {
+                bufferState.visible = !inputBuffer->IsDestroyed();
+                inputBuffer->AddResourceTableUse(this);
+            }
+            mDirtyStateBuffers.insert(inputBuffer);
+            [[maybe_unused]] const bool inserted = bufferState.slots.insert(slot).second;
+            DAWN_ASSERT(inserted);
+
+            wgpu::ResourceTableUsage usage = GetBufferUsage(inputBuffer);
+            state.visible = bufferState.visible && (usage != wgpu::ResourceTableUsage::None);
+            state.typeId = ComputeBufferTypeId(usage, state.visible);
+        }
     }
 
-    state.typeId = ComputeTypeId(state.resource);
     state.resourceDirty = true;
     MarkStateDirty(slot);
 }
@@ -544,10 +974,24 @@ void ResourceTableBase::SetEntry(ResourceTableSlot slot, const BindingResource* 
 MaybeError ResourceTableBase::ApplyDirtySlotUpdatesWith(
     const absl::flat_hash_set<TextureBase*>& writableTextures,
     absl::FunctionRef<ApplyUpdateFn> ApplyUpdate) {
-    Updates updates = AcquireDirtySlotUpdates(writableTextures);
+    return ApplyDirtySlotUpdatesWith(
+        writableTextures, {},
+        [&](const std::vector<MetadataUpdate>& metadataUpdates,
+            const std::vector<ResourceDiff>& resourceDiffs,
+            const absl::flat_hash_set<raw_ptr<TextureBase>>& texturesToTransition,
+            const absl::flat_hash_set<raw_ptr<BufferBase>>&) -> MaybeError {
+            return ApplyUpdate(metadataUpdates, resourceDiffs, texturesToTransition);
+        });
+}
 
-    DAWN_TRY(
-        ApplyUpdate(updates.metadataUpdates, updates.resourceDiffs, updates.texturesToTransition));
+MaybeError ResourceTableBase::ApplyDirtySlotUpdatesWith(
+    const absl::flat_hash_set<TextureBase*>& writableTextures,
+    const absl::flat_hash_set<BufferBase*>& writableBuffers,
+    absl::FunctionRef<ApplyUpdateWithBuffersFn> ApplyUpdate) {
+    Updates updates = AcquireDirtySlotUpdates(writableTextures, writableBuffers);
+
+    DAWN_TRY(ApplyUpdate(updates.metadataUpdates, updates.resourceDiffs,
+                         updates.texturesToTransition, updates.buffersToTransition));
 
     // The handling of updates.texturesToTransition may cause memory barriers that mark them
     // dirty again, when they have just been put in the correct state. Ignore this fake dirtying
@@ -558,15 +1002,17 @@ MaybeError ResourceTableBase::ApplyDirtySlotUpdatesWith(
     }
 #endif
     mDirtyStateTextures = std::move(updates.texturesDirtyAfterUpdate);
+    mDirtyStateBuffers = std::move(updates.buffersDirtyAfterUpdate);
     return {};
 }
 
 ResourceTableBase::Updates ResourceTableBase::MakeResourcesVisibleExcept(
-    const absl::flat_hash_set<TextureBase*>& writableTextures) {
-    // This function uses mDirtyStateTextures and writableTextures to figure out visibility for each
-    // texture in the table. Along with returning the set of textures to transition, this function
-    // also updates the visibility flag in mTextureState so that SetEntry can set the right
-    // visibility on newly added textures.
+    const absl::flat_hash_set<TextureBase*>& writableTextures,
+    const absl::flat_hash_set<BufferBase*>& writableBuffers) {
+    // This function uses mDirtyStateTextures/mDirtyStateBuffers and writableTextures/writableBuffers
+    // to figure out visibility for each texture and buffer in the table. Along with returning the
+    // sets of resources to transition, this function also updates the visibility flag in
+    // mTextureState/mBufferState so that SetEntry can set the right visibility on newly added slots.
     Updates updates;
 
     auto HandleDirtyTexture = [&](TextureBase* texture) {
@@ -577,25 +1023,62 @@ ResourceTableBase::Updates ResourceTableBase::MakeResourcesVisibleExcept(
         }
         auto& textureState = iter->second;
 
-        // Update visible flag
-        bool visible =
+        // Update visible flag per slot based on base visibility, table usage, and slot type.
+        bool baseVisible =
             !texture->IsDestroyed() && texture->HasAccess() && !writableTextures.contains(texture);
+        wgpu::ResourceTableUsage tableUsage = GetTextureUsage(texture);
 
-        if (visible) {
-            updates.texturesToTransition.insert(texture);
-        }
-
-        if (textureState.visible != visible) {
-            // Used in SetEntry to update textureState.slots with this visibility
-            textureState.visible = visible;
-
-            // Update visibility of all slots that contain this texture
-            for (auto slot : textureState.slots) {
-                SlotState& state = mSlots[slot];
-                DAWN_ASSERT(state.visible != visible);
-                state.visible = visible;
+        bool anySlotVisible = false;
+        for (ResourceTableSlot slot : textureState.slots) {
+            SlotState& state = mSlots[slot];
+            bool slotVisible = baseVisible;
+            if (slot < mAPISize) {
+                const Ref<TextureViewBase>& view = std::get<Ref<TextureViewBase>>(state.resource);
+                bool isStorageSlot = (view->GetUsage() & wgpu::TextureUsage::StorageBinding) != 0;
+                slotVisible = ComputeSlotVisible(baseVisible, tableUsage, isStorageSlot);
+            }
+            if (slotVisible) {
+                anySlotVisible = true;
+            }
+            if (state.visible != slotVisible) {
+                state.visible = slotVisible;
                 MarkStateDirty(slot);
             }
+        }
+
+        // Used in SetEntry to initialize visibility on newly added slots for this texture.
+        textureState.visible = baseVisible;
+
+        if (anySlotVisible) {
+            updates.texturesToTransition.insert(texture);
+        }
+    };
+
+    auto HandleDirtyBuffer = [&](BufferBase* buffer) {
+        auto iter = mBufferState.find(buffer);
+        if (iter == mBufferState.end()) {
+            return;
+        }
+        auto& bufferState = iter->second;
+
+        bool baseVisible = !buffer->IsDestroyed() && !writableBuffers.contains(buffer);
+        wgpu::ResourceTableUsage tableUsage = GetBufferUsage(buffer);
+        bool slotVisible = baseVisible && (tableUsage != wgpu::ResourceTableUsage::None);
+        tint::ResourceType newTypeId = ComputeBufferTypeId(tableUsage, slotVisible);
+
+        for (ResourceTableSlot slot : bufferState.slots) {
+            SlotState& state = mSlots[slot];
+            if (state.visible != slotVisible || state.typeId != newTypeId) {
+                state.visible = slotVisible;
+                state.typeId = newTypeId;
+                MarkStateDirty(slot);
+            }
+        }
+
+        bufferState.visible = baseVisible;
+
+        if (slotVisible) {
+            updates.buffersToTransition.insert(buffer);
         }
     };
 
@@ -606,15 +1089,27 @@ ResourceTableBase::Updates ResourceTableBase::MakeResourcesVisibleExcept(
     // Now that we've handled them, clear
     mDirtyStateTextures.clear();
 
+    // Handle dirty buffers.
+    for (BufferBase* buffer : mDirtyStateBuffers) {
+        HandleDirtyBuffer(buffer);
+    }
+    mDirtyStateBuffers.clear();
+
     // Now process writable textures, hiding any that are in the table.
     // We also make sure to add them to texturesDirtyAfterUpdate so that if they're not writable
     // next call, we unhide them.
     for (TextureBase* texture : writableTextures) {
         if (mTextureState.contains(texture)) {
-            // We may be recomputing visibility unnecessarily, but it will be possible to optimize,
-            // and it will get more complex once we support resource state.
             HandleDirtyTexture(texture);
             updates.texturesDirtyAfterUpdate.insert(texture);
+        }
+    }
+
+    // Same auto-hiding for buffers bound writable in a regular BindGroup in the same scope.
+    for (BufferBase* buffer : writableBuffers) {
+        if (mBufferState.contains(buffer)) {
+            HandleDirtyBuffer(buffer);
+            updates.buffersDirtyAfterUpdate.insert(buffer);
         }
     }
 
@@ -622,24 +1117,32 @@ ResourceTableBase::Updates ResourceTableBase::MakeResourcesVisibleExcept(
 }
 
 ResourceTableBase::Updates ResourceTableBase::AcquireDirtySlotUpdates(
-    const absl::flat_hash_set<TextureBase*>& writableTextures) {
+    const absl::flat_hash_set<TextureBase*>& writableTextures,
+    const absl::flat_hash_set<BufferBase*>& writableBuffers) {
     DAWN_CHECK(!mDestroyed);
 
-    Updates updates = MakeResourcesVisibleExcept(writableTextures);
+    Updates updates = MakeResourcesVisibleExcept(writableTextures, writableBuffers);
+    const uint32_t totalSlots = uint32_t{GetSizeWithDefaultResources()};
 
     for (ResourceTableSlot dirtySlot : mDirtySlots) {
         SlotState& state = mSlots[dirtySlot];
         DAWN_CHECK(state.dirty);
         state.dirty = false;
 
-        // Set the value in the table to the type id. If the resource requires pinning, we only set
-        // the type id if it's pinned, else we clear it.
+        // Set the value in the table to the type id. If the resource requires pinning/visibility,
+        // we only set the type id if it's visible, else we clear it.
         tint::ResourceType effectiveType = state.typeId;
+        uint32_t byteSize = 0u;
         if (std::holds_alternative<Ref<TextureViewBase>>(state.resource)) {
             effectiveType = state.visible ? state.typeId : tint::ResourceType::kEmpty;
+        } else if (auto* bufBinding = std::get_if<BufferBinding>(&state.resource)) {
+            effectiveType = state.visible ? state.typeId : tint::ResourceType::kEmpty;
+            if (effectiveType != tint::ResourceType::kEmpty) {
+                byteSize = static_cast<uint32_t>(bufBinding->size);
+            }
         }
 
-        // Add the update for the metadata buffer.
+        // Add the update for the metadata buffer typeId section.
         // Add 1 because the 0th element holds the table size (APISize).
         uint32_t offset = sizeof(uint32_t) * (uint32_t{dirtySlot} + 1);
         updates.metadataUpdates.push_back({
@@ -647,6 +1150,17 @@ ResourceTableBase::Updates ResourceTableBase::AcquireDirtySlotUpdates(
             .offset = offset,
             .data = to_underlying(effectiveType),
         });
+
+        // Emit byte_size update into the second half of the metadata buffer when changed.
+        if (state.lastMetadataByteSize != byteSize) {
+            state.lastMetadataByteSize = byteSize;
+            uint32_t byteSizeOffset = sizeof(uint32_t) * (1 + totalSlots + uint32_t{dirtySlot});
+            updates.metadataUpdates.push_back({
+                .slot = dirtySlot,
+                .offset = byteSizeOffset,
+                .data = byteSize,
+            });
+        }
 
         // Compute whether a resource update is needed and skip adding it if unnecessary.
         if (!state.resourceDirty) {
@@ -699,6 +1213,28 @@ void ResourceTableBase::OnTextureDestroyed(TextureBase* texture) {
         MarkStateDirty(slot);
     }
     mTextureState.erase(iter);
+    if (mTextureUsages.erase(texture) > 0) {
+        ++mUsageGeneration;
+    }
+}
+
+void ResourceTableBase::OnBufferDestroyed(BufferBase* buffer) {
+    auto iter = mBufferState.find(buffer);
+    if (iter == mBufferState.end()) {
+        return;
+    }
+    for (auto slot : iter->second.slots) {
+        SlotState& state = mSlots[slot];
+        state.resource = std::monostate{};
+        state.typeId = tint::ResourceType::kEmpty;
+        state.visible = false;
+        state.resourceDirty = true;
+        MarkStateDirty(slot);
+    }
+    mBufferState.erase(iter);
+    if (mBufferUsages.erase(buffer) > 0) {
+        ++mUsageGeneration;
+    }
 }
 
 }  // namespace dawn::native

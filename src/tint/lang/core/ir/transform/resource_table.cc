@@ -31,11 +31,13 @@
 #include <utility>
 
 #include "src/tint/lang/core/ir/builder.h"
+#include "src/tint/lang/core/ir/let.h"
 #include "src/tint/lang/core/ir/validator/validate.h"
 #include "src/tint/lang/core/ir/var.h"
 #include "src/tint/lang/core/type/manager.h"
 #include "src/tint/lang/core/type/resource_type.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 
 namespace tint::core::ir::transform {
 namespace {
@@ -189,6 +191,10 @@ struct State {
         for (auto* call : calls) {
             b.InsertBefore(call, [&] {
                 auto [binding_type, idx] = GetResourceTableCallInfo(call);
+                if (binding_type->Is<core::type::StorageBuffer>()) {
+                    ReplaceStorageBufferGetResource(call, binding_type, idx);
+                    return;
+                }
                 for (auto& usage : call->Result()->UsagesSorted()) {
                     ReplaceGetResourceCallUsage(usage, binding_type, idx);
                 }
@@ -205,6 +211,169 @@ struct State {
         for (auto* call : calls) {
             TINT_IR_ASSERT(ir, call->Result()->UsagesUnsorted().IsEmpty());
             call->Destroy();
+        }
+    }
+
+    // Hoists metadata validation, item_idx, byte_len, and resource load ONCE at the getResource
+    // call site for `storage_buffer<A>`, then rewrites each bufferLoad/Store/Length/Atomic usage
+    // in place using the hoisted handle and byte length with overflow-safe bounds checking.
+    void ReplaceStorageBufferGetResource(core::ir::CoreBuiltinCall* call,
+                                         const core::type::Type* binding_type,
+                                         ir::Value* idx) {
+        Vector<ir::CoreBuiltinCall*, 8> usages;
+        Vector<ir::Let*, 4> lets;
+        auto collect = [&](auto&& self, ir::Value* val) -> void {
+            for (auto& usage : val->UsagesSorted()) {
+                if (auto* let = usage.instruction->As<ir::Let>()) {
+                    lets.Push(let);
+                    self(self, let->Result());
+                } else {
+                    auto* use_call = usage.instruction->As<ir::CoreBuiltinCall>();
+                    TINT_IR_ASSERT(ir, use_call);
+                    usages.Push(use_call);
+                }
+            }
+        };
+        collect(collect, call->Result());
+
+        if (usages.IsEmpty()) {
+            for (size_t i = lets.Length(); i > 0; --i) {
+                lets[i - 1]->Destroy();
+            }
+            return;
+        }
+
+        bool needs_handle = false;
+        for (auto* use_call : usages) {
+            if (use_call->Func() != core::BuiltinFn::kBufferLength) {
+                needs_handle = true;
+                break;
+            }
+        }
+
+        // Emit validation and item_idx resolution ONCE at the getResource call site.
+        auto* has_result = b.InstructionResult(ty.bool_());
+        GenHasResource(has_result, binding_type, idx);
+
+        auto* get_check = b.If(has_result);
+        auto* item_idx = b.InstructionResult(ty.u32());
+        get_check->SetResult(item_idx);
+        ir.SetName(get_check, "item_idx");
+
+        b.Append(get_check->True(), [&] { b.ExitIf(get_check, idx); });
+        b.Append(get_check->False(), [&] {
+            ir::Value* r =
+                GetDefaultIndexForResourceType(core::type::DefaultResourceTypeFor(binding_type));
+            b.ExitIf(get_check, r);
+        });
+
+        // Load byte_len from metadata.bindings[(metadata.array_length + kDefaultCount) + item_idx].
+        auto* api_len_access = b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 0_u);
+        auto* api_len = b.Load(api_len_access)->Result();
+        auto* total_slots =
+            b.Add(api_len, b.Constant(u32(config->default_binding_type_order.size())));
+        auto* byte_len_idx = b.Add(total_slots, item_idx);
+        auto* byte_len_access =
+            b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 1_u, byte_len_idx);
+        auto* byte_len = b.Load(byte_len_access)->Result();
+        ir.SetName(byte_len, "buffer_byte_len");
+
+        ir::InstructionResult* buf_handle = nullptr;
+        if (needs_handle) {
+            buf_handle = GenGetResource(item_idx, binding_type)->Result();
+        }
+
+        for (auto* use_call : usages) {
+            if (use_call->Func() == core::BuiltinFn::kBufferLength) {
+                use_call->Result()->ReplaceAllUsesWith(byte_len);
+                use_call->Destroy();
+                continue;
+            }
+
+            uint32_t width = 4u;
+            bool is_void = false;
+            switch (use_call->Func()) {
+                case core::BuiltinFn::kBufferLoad:
+                    width = 4u;
+                    break;
+                case core::BuiltinFn::kBufferLoad2:
+                    width = 8u;
+                    break;
+                case core::BuiltinFn::kBufferLoad4:
+                    width = 16u;
+                    break;
+                case core::BuiltinFn::kBufferStore:
+                    width = 4u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferStore2:
+                    width = 8u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferStore4:
+                    width = 16u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferAtomicStore:
+                    width = 4u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferAtomicLoad:
+                case core::BuiltinFn::kBufferAtomicAdd:
+                case core::BuiltinFn::kBufferAtomicSub:
+                case core::BuiltinFn::kBufferAtomicMax:
+                case core::BuiltinFn::kBufferAtomicMin:
+                case core::BuiltinFn::kBufferAtomicAnd:
+                case core::BuiltinFn::kBufferAtomicOr:
+                case core::BuiltinFn::kBufferAtomicXor:
+                case core::BuiltinFn::kBufferAtomicExchange:
+                case core::BuiltinFn::kBufferAtomicCompareExchange:
+                    width = 4u;
+                    break;
+                default:
+                    TINT_IR_UNREACHABLE(ir)
+                        << "unknown storage_buffer builtin function: " << use_call->Func();
+            }
+
+            b.InsertBefore(use_call, [&] {
+                ir::Value* byte_offset = use_call->Args()[1];
+                auto* ok_len = b.GreaterThanEqual(byte_len, b.Constant(u32(width)));
+                auto* max_off = b.Subtract(byte_len, b.Constant(u32(width)));
+                auto* ok_off = b.LessThanEqual(byte_offset, max_off);
+                auto* in_bounds = b.And(ok_len, ok_off);
+
+                auto* check = b.If(in_bounds);
+                if (is_void || !use_call->Result()->IsUsed()) {
+                    b.Append(check->True(), [&] {
+                        Vector<ir::Value*, 4> new_args;
+                        new_args.Push(buf_handle);
+                        for (size_t i = 1; i < use_call->Args().size(); ++i) {
+                            new_args.Push(use_call->Args()[i]);
+                        }
+                        b.Call(use_call->Result()->Type(), use_call->Func(), std::move(new_args));
+                        b.ExitIf(check);
+                    });
+                } else {
+                    const core::type::Type* result_ty = use_call->Result()->Type();
+                    check->SetResult(use_call->DetachResult());
+                    b.Append(check->True(), [&] {
+                        Vector<ir::Value*, 4> new_args;
+                        new_args.Push(buf_handle);
+                        for (size_t i = 1; i < use_call->Args().size(); ++i) {
+                            new_args.Push(use_call->Args()[i]);
+                        }
+                        auto* new_call = b.Call(result_ty, use_call->Func(), std::move(new_args));
+                        b.ExitIf(check, new_call);
+                    });
+                    b.Append(check->False(), [&] { b.ExitIf(check, b.Zero(result_ty)); });
+                }
+            });
+            use_call->Destroy();
+        }
+
+        for (size_t i = lets.Length(); i > 0; --i) {
+            TINT_IR_ASSERT(ir, lets[i - 1]->Result()->UsagesUnsorted().IsEmpty());
+            lets[i - 1]->Destroy();
         }
     }
 

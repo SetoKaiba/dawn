@@ -334,9 +334,12 @@ void RenderPassEncoder::APISetResourceTable(ResourceTableBase* table) {
         [&](CommandAllocator* allocator) -> MaybeValError {
             if (GetDevice()->IsValidationEnabled()) {
                 DAWN_INVALID_IF(
-                    !GetDevice()->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable),
-                    "setResourceTable requires the %s feature enabled.",
-                    wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable);
+                    !GetDevice()->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable) &&
+                        !GetDevice()->HasFeature(
+                            Feature::ChromiumExperimentalHeterogeneousResourceTable),
+                    "setResourceTable requires the %s or %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable,
+                    wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
                 DAWN_TRY(GetDevice()->ValidateObject(table));
 
                 ResourceTableBase* currentTable = mCommandBufferState.GetResourceTable();

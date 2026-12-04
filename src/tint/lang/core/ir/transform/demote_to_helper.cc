@@ -203,9 +203,10 @@ struct State {
                     // Recurse into control instructions.
                     ctrl->ForeachBlock([&](Block* blk) { ProcessBlock(blk); });
                 },
-                [&](BuiltinCall*) {
-                    // TODO(crbug.com/tint/2102): Catch this with the validator instead.
-                    TINT_IR_UNREACHABLE(ir) << "unexpected non-core instruction";
+                [&](BuiltinCall* builtin) {
+                    if (builtin->GetSideEffects().Contains(Instruction::Access::kStore)) {
+                        conditionalize(builtin);
+                    }
                 });
         }
     }
