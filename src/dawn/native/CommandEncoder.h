@@ -103,6 +103,7 @@ class CommandEncoder final : public ApiObjectBase {
                             uint64_t destinationOffset);
     void APIWriteBuffer(BufferBase* buffer, uint64_t bufferOffset, Span<const std::byte> data);
     void APIWriteTimestamp(QuerySetBase* querySet, uint32_t queryIndex);
+    void APIMemoryBarrier();
 
     CommandBufferBase* APIFinish(const CommandBufferDescriptor* descriptor = nullptr);
 

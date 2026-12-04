@@ -72,20 +72,31 @@ namespace dawn::wire {
             {% endfor %}
     };
 
+    {% set appended_wire_cmds = [
+        "CommandEncoderMemoryBarrier",
+        "ComputePassEncoderMemoryBarrier",
+    ] %}
     enum class WireCmd : uint32_t {
         // Enums used in special wire commands.
         {% for command in cmd_records["special command"] %}
             {{command.name.CamelCase()}},
         {% endfor %}
 
-        // Enums used on the wire format.
-        {% for command in cmd_records["command"] %}
+        // Enums used on the wire format (Chromium 8103 baseline order preserved for wire compatibility).
+        {% for command in cmd_records["command"] if command.name.CamelCase() not in appended_wire_cmds %}
             {{command.name.CamelCase()}},
         {% endfor %}
 
-        // Enums used on the return wire format.
+        // Enums used on the return wire format (Chromium 8103 baseline IDs preserved).
         {% for command in cmd_records["return command"] %}
             Return{{command.name.CamelCase()}},
+        {% endfor %}
+
+        // Appended custom extension commands (IDs >= 163) so older Chromium 8103 wire clients stay compatible.
+        {% for ext_name in appended_wire_cmds %}
+            {% for command in cmd_records["command"] if command.name.CamelCase() == ext_name %}
+                {{command.name.CamelCase()}},
+            {% endfor %}
         {% endfor %}
     };
 

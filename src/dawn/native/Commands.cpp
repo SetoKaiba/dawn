@@ -152,6 +152,24 @@ void FreeCommands(CommandIterator* commands) {
                 cmd->~ClearBufferCmd();
                 break;
             }
+            case Command::CommandEncoderMemoryBarrier: {
+                CommandEncoderMemoryBarrierCmd* cmd =
+                    commands->NextCommand<CommandEncoderMemoryBarrierCmd>();
+                cmd->~CommandEncoderMemoryBarrierCmd();
+                break;
+            }
+            case Command::ComputePassIndirectBufferBarrier: {
+                ComputePassIndirectBufferBarrierCmd* cmd =
+                    commands->NextCommand<ComputePassIndirectBufferBarrierCmd>();
+                cmd->~ComputePassIndirectBufferBarrierCmd();
+                break;
+            }
+            case Command::ComputePassMemoryBarrier: {
+                ComputePassMemoryBarrierCmd* cmd =
+                    commands->NextCommand<ComputePassMemoryBarrierCmd>();
+                cmd->~ComputePassMemoryBarrierCmd();
+                break;
+            }
             case Command::PixelLocalStorageBarrier: {
                 PixelLocalStorageBarrierCmd* cmd =
                     commands->NextCommand<PixelLocalStorageBarrierCmd>();
@@ -340,6 +358,18 @@ void SkipCommand(CommandIterator* commands, Command type) {
             commands->NextCommand<ClearBufferCmd>();
             break;
 
+        case Command::CommandEncoderMemoryBarrier:
+            commands->NextCommand<CommandEncoderMemoryBarrierCmd>();
+            break;
+
+        case Command::ComputePassIndirectBufferBarrier:
+            commands->NextCommand<ComputePassIndirectBufferBarrierCmd>();
+            break;
+
+        case Command::ComputePassMemoryBarrier:
+            commands->NextCommand<ComputePassMemoryBarrierCmd>();
+            break;
+
         case Command::PixelLocalStorageBarrier:
             commands->NextCommand<PixelLocalStorageBarrierCmd>();
             break;
@@ -458,6 +488,9 @@ TimestampWrites::~TimestampWrites() = default;
 
 BeginComputePassCmd::BeginComputePassCmd() = default;
 BeginComputePassCmd::~BeginComputePassCmd() = default;
+
+ComputePassIndirectBufferBarrierCmd::ComputePassIndirectBufferBarrierCmd() = default;
+ComputePassIndirectBufferBarrierCmd::~ComputePassIndirectBufferBarrierCmd() = default;
 
 BeginOcclusionQueryCmd::BeginOcclusionQueryCmd() = default;
 BeginOcclusionQueryCmd::~BeginOcclusionQueryCmd() = default;

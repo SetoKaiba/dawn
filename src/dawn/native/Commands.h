@@ -57,6 +57,9 @@ enum class Command : uint32_t {
     BeginOcclusionQuery,
     BeginRenderPass,
     ClearBuffer,
+    CommandEncoderMemoryBarrier,
+    ComputePassIndirectBufferBarrier,
+    ComputePassMemoryBarrier,
     CopyBufferToBuffer,
     CopyBufferToTexture,
     CopyTextureToBuffer,
@@ -108,7 +111,19 @@ struct BeginComputePassCmd {
 
     TimestampWrites timestampWrites;
     std::string label;
+    bool concurrentDispatches = false;
 };
+
+struct ComputePassIndirectBufferBarrierCmd {
+    ComputePassIndirectBufferBarrierCmd();
+    ~ComputePassIndirectBufferBarrierCmd();
+
+    Ref<BufferBase> buffer;
+};
+
+struct CommandEncoderMemoryBarrierCmd {};
+
+struct ComputePassMemoryBarrierCmd {};
 
 struct BeginOcclusionQueryCmd {
     BeginOcclusionQueryCmd();
@@ -278,6 +293,7 @@ struct DispatchIndirectCmd {
 
     Ref<BufferBase> indirectBuffer;
     uint64_t indirectOffset = 0;
+    bool needsIndirectBufferBarrier = false;
 };
 
 struct DrawCmd {

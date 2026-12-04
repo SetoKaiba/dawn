@@ -77,6 +77,7 @@ struct InternalPipelineStore {
     Ref<ComputePipelineBase> indirectDrawValidationPipeline;
     Ref<ComputePipelineBase> multiDrawValidationPipeline;
     Ref<ComputePipelineBase> dispatchIndirectValidationPipeline;
+    Ref<ComputePipelineBase> dispatchIndirectBatchedValidationPipeline;
 
     // This is only for the metal backend.
     // The object is a MultiDrawConverterPipeline that contains the pipeline and argument encoder

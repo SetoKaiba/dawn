@@ -176,7 +176,8 @@ NSRef<MTLComputePassDescriptor> CreateMTLComputePassDescriptor(BeginComputePassC
     // MTLDispatchTypeSerial is the same dispatch type as the deafult MTLComputeCommandEncoder.
     // MTLDispatchTypeConcurrent requires memory barriers to ensure multiple commands synchronize
     // access to the same resources, which we may support it later. See crbug.com/425987598
-    descriptor.dispatchType = MTLDispatchTypeSerial;
+    descriptor.dispatchType =
+        computePass->concurrentDispatches ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial;
 
     SetSampleBufferAttachments(descriptor, computePass);
 
@@ -1087,6 +1088,26 @@ CommandBuffer::~CommandBuffer() = default;
 MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) {
     PassIndex nextComputePassNumber{0u};
     PassIndex nextRenderPassNumber{0u};
+    bool pendingInterPassBarrier = false;
+
+    auto ApplyPendingBarrierForBlit = [&]() -> MaybeError {
+        if (!pendingInterPassBarrier) {
+            return {};
+        }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macos 26.0, ios 26.0, *)) {
+            [commandContext->EnsureBlit()
+                barrierAfterQueueStages:MTLStageDispatch | MTLStageFragment | MTLStageBlit
+                           beforeStages:MTLStageBlit];
+        } else
+#endif
+        {
+            commandContext->EndBlit();
+            DAWN_TRY(commandContext->EncodeSharedEventWorkaround());
+        }
+        pendingInterPassBarrier = false;
+        return {};
+    };
 
     auto LazyClearSyncScope = [](const SyncScopeResourceUsage& scope,
                                  CommandRecordingContext* commandContext) -> MaybeError {
@@ -1128,7 +1149,20 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                 }
                 commandContext->EndBlit();
 
-                DAWN_TRY(EncodeComputePass(commandContext, cmd, resourceUsage));
+                if (pendingInterPassBarrier) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+                    if (@available(macos 26.0, ios 26.0, *)) {
+                        // Applied on the opened MTLComputeCommandEncoder below.
+                    } else
+#endif
+                    {
+                        DAWN_TRY(commandContext->EncodeSharedEventWorkaround());
+                        pendingInterPassBarrier = false;
+                    }
+                }
+
+                DAWN_TRY(EncodeComputePass(commandContext, cmd, resourceUsage,
+                                           &pendingInterPassBarrier));
 
                 nextComputePassNumber++;
                 break;
@@ -1162,7 +1196,27 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                 std::vector<MultiDrawExecutionData> multiDrawExecutions;
 
                 if (!multiDraws.empty()) {
+                    if (pendingInterPassBarrier) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+                        if (@available(macos 26.0, ios 26.0, *)) {
+                            // Handled on computeEnc below.
+                        } else
+#endif
+                        {
+                            DAWN_TRY(commandContext->EncodeSharedEventWorkaround());
+                            pendingInterPassBarrier = false;
+                        }
+                    }
                     id<MTLComputeCommandEncoder> computeEnc = commandContext->BeginCompute();
+                    if (pendingInterPassBarrier) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+                        if (@available(macos 26.0, ios 26.0, *)) {
+                            [computeEnc barrierAfterQueueStages:MTLStageDispatch |
+                                                                MTLStageFragment | MTLStageBlit
+                                                   beforeStages:MTLStageDispatch];
+                        }
+#endif
+                    }
 
                     DAWN_TRY_ASSIGN(multiDrawExecutions,
                                     PrepareMultiDraws(GetDevice(), computeEnc, multiDraws));
@@ -1176,6 +1230,19 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                         return ToBackend(texture)->EnsureSubresourceContentInitialized(
                             commandContext, range);
                     }));
+
+                if (pendingInterPassBarrier) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+                    if (@available(macos 26.0, ios 26.0, *)) {
+                        // Applied at the start of EncodeRenderPass via barrierAfterQueueStages.
+                    } else
+#endif
+                    {
+                        commandContext->EndBlit();
+                        DAWN_TRY(commandContext->EncodeSharedEventWorkaround());
+                        pendingInterPassBarrier = false;
+                    }
+                }
 
                 if (cmd->attachmentState->HasDepthStencilAttachment() &&
                     ToBackend(cmd->depthStencilAttachment.view->GetTexture())
@@ -1200,7 +1267,7 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                             device->IsToggleEnabled(Toggle::MetalFillEmptyOcclusionQueriesWithZero)
                                 ? &emptyOcclusionQueries
                                 : nullptr,
-                            multiDrawExecutions, nextRenderPassNumber);
+                            multiDrawExecutions, nextRenderPassNumber, &pendingInterPassBarrier);
                     },
                     cmd));
                 for (const auto& [querySet, queryIndex] : emptyOcclusionQueries) {
@@ -1220,6 +1287,8 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                     // Skip no-op copies.
                     break;
                 }
+
+                DAWN_TRY(ApplyPendingBarrierForBlit());
 
                 auto srcBuffer = ToBackend(copy->source);
                 srcBuffer->EnsureDataInitialized(commandContext);
@@ -1244,6 +1313,7 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                     // Skip no-op copies.
                     continue;
                 }
+                DAWN_TRY(ApplyPendingBarrierForBlit());
                 auto& src = copy->source;
                 auto& dst = copy->destination;
                 auto& copySize = copy->copySize;
@@ -1270,6 +1340,7 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                     // Skip no-op copies.
                     continue;
                 }
+                DAWN_TRY(ApplyPendingBarrierForBlit());
                 auto& src = copy->source;
                 auto& dst = copy->destination;
                 auto& copySize = copy->copySize;
@@ -1363,6 +1434,7 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                     // Skip no-op copies.
                     continue;
                 }
+                DAWN_TRY(ApplyPendingBarrierForBlit());
                 Texture* srcTexture = ToBackend(copy->source.texture.Get());
                 Texture* dstTexture = ToBackend(copy->destination.texture.Get());
 
@@ -1432,6 +1504,7 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                     // Skip no-op copies.
                     break;
                 }
+                DAWN_TRY(ApplyPendingBarrierForBlit());
                 Buffer* dstBuffer = ToBackend(cmd->buffer.Get());
 
                 bool clearedToZero = dstBuffer->EnsureDataInitializedAsDestination(
@@ -1452,6 +1525,7 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                 if (cmd->queryCount == QueryIndex{0u}) {
                     continue;
                 }
+                DAWN_TRY(ApplyPendingBarrierForBlit());
 
                 QuerySet* querySet = ToBackend(cmd->querySet.Get());
                 Buffer* destination = ToBackend(cmd->destination.Get());
@@ -1532,6 +1606,7 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                 if (data.empty()) {
                     continue;
                 }
+                DAWN_TRY(ApplyPendingBarrierForBlit());
 
                 Buffer* dstBuffer = ToBackend(write->buffer.Get());
                 Device* device = ToBackend(GetDevice());
@@ -1560,24 +1635,40 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                 return DAWN_UNIMPLEMENTED_ERROR("SetResourceTable unimplemented.");
             }
 
+            case Command::CommandEncoderMemoryBarrier: {
+                mCommands.NextCommand<CommandEncoderMemoryBarrierCmd>();
+                commandContext->EndBlit();
+                pendingInterPassBarrier = true;
+                break;
+            }
+
             default:
                 DAWN_UNREACHABLE();
         }
     }
 
     commandContext->EndBlit();
+    if (pendingInterPassBarrier) {
+        DAWN_TRY(commandContext->EncodeSharedEventWorkaround());
+        pendingInterPassBarrier = false;
+    }
 
     return {};
 }
 
 MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandContext,
                                             BeginComputePassCmd* computePassCmd,
-                                            const ComputePassResourceUsage& resourceUsage) {
+                                            const ComputePassResourceUsage& resourceUsage,
+                                            bool* pendingInterPassBarrier) {
     uint64_t currentDispatch = 0;
     ComputePipeline* lastPipeline = nullptr;
     StorageBufferLengthTracker storageBufferLengths{GetDevice()};
     BindGroupTracker bindGroups(&storageBufferLengths,
                                 GetDevice()->IsToggleEnabled(Toggle::MetalUseArgumentBuffers));
+
+    const MTLDispatchType dispatchType = computePassCmd->concurrentDispatches
+                                             ? MTLDispatchTypeConcurrent
+                                             : MTLDispatchTypeSerial;
 
     id<MTLComputeCommandEncoder> encoder;
     // When counter sampling is supported at stage boundary, begin a configurable compute pass
@@ -1589,7 +1680,7 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
         encoder = commandContext->BeginCompute(descriptor.Get());
 
     } else {
-        encoder = commandContext->BeginCompute();
+        encoder = commandContext->BeginCompute(dispatchType);
 
         if (computePassCmd->timestampWrites.beginningOfPassWriteIndex !=
             kQuerySetIndexUndefinedTyped) {
@@ -1604,6 +1695,15 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
         }
     }
     SetDebugName(GetDevice(), encoder, "Dawn_ComputePassEncoder", computePassCmd->label);
+    if (pendingInterPassBarrier != nullptr && *pendingInterPassBarrier) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macos 26.0, ios 26.0, *)) {
+            [encoder barrierAfterQueueStages:MTLStageDispatch | MTLStageFragment | MTLStageBlit
+                                beforeStages:MTLStageDispatch];
+        }
+#endif
+        *pendingInterPassBarrier = false;
+    }
 
     Command type;
     ImmediateTracker<ComputeImmediatesTracker, id<MTLComputeCommandEncoder>> immediates = {};
@@ -1664,6 +1764,10 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                 Buffer* buffer = ToBackend(dispatch->indirectBuffer.Get());
                 buffer->TrackUsage();
                 id<MTLBuffer> indirectBuffer = buffer->GetMTLBuffer();
+                if (computePassCmd->concurrentDispatches && dispatch->needsIndirectBufferBarrier) {
+                    id<MTLResource> res = indirectBuffer;
+                    [encoder memoryBarrierWithResources:&res count:1];
+                }
                 [encoder
                     dispatchThreadgroupsWithIndirectBuffer:indirectBuffer
                                       indirectBufferOffset:dispatch->indirectOffset
@@ -1737,6 +1841,24 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                 break;
             }
 
+            case Command::ComputePassIndirectBufferBarrier: {
+                ComputePassIndirectBufferBarrierCmd* cmd =
+                    mCommands.NextCommand<ComputePassIndirectBufferBarrierCmd>();
+                if (computePassCmd->concurrentDispatches) {
+                    Buffer* buffer = ToBackend(cmd->buffer.Get());
+                    buffer->TrackUsage();
+                    id<MTLResource> res = buffer->GetMTLBuffer();
+                    [encoder memoryBarrierWithResources:&res count:1];
+                }
+                break;
+            }
+
+            case Command::ComputePassMemoryBarrier: {
+                mCommands.NextCommand<ComputePassMemoryBarrierCmd>();
+                [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                break;
+            }
+
             default: {
                 DAWN_UNREACHABLE();
                 break;
@@ -1753,7 +1875,17 @@ MaybeError CommandBuffer::EncodeRenderPass(
     BeginRenderPassCmd* renderPassCmd,
     EmptyOcclusionQueries* emptyOcclusionQueries,
     const std::vector<MultiDrawExecutionData>& multiDrawExecutions,
-    PassIndex renderPassIndex) {
+    PassIndex renderPassIndex,
+    bool* pendingInterPassBarrier) {
+    if (pendingInterPassBarrier != nullptr && *pendingInterPassBarrier) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macos 26.0, ios 26.0, *)) {
+            [encoder barrierAfterQueueStages:MTLStageDispatch | MTLStageFragment | MTLStageBlit
+                                beforeStages:MTLStageVertex | MTLStageFragment];
+        }
+#endif
+        *pendingInterPassBarrier = false;
+    }
     bool enableVertexPulling = GetDevice()->IsToggleEnabled(Toggle::MetalEnableVertexPulling);
     RenderPipeline* lastPipeline = nullptr;
     id<MTLBuffer> indexBuffer = nullptr;

@@ -366,6 +366,14 @@ DAWN_NATIVE_EXPORT void PerformIdleTasks(const wgpu::Device& device);
 
 DAWN_NATIVE_EXPORT bool IsDeviceLost(WGPUDevice device);
 
+// Runtime A/B toggles for ChromiumExperimentalConcurrentExecution and batched indirect-dispatch
+// validation. Initialized once from GFX_AB_DISABLE_CONCURRENT / GFX_AB_DISABLE_BATCHED_INDIRECT
+// environment variables and switchable at runtime without restarting the process.
+DAWN_NATIVE_EXPORT void SetConcurrentExecutionDisabled(bool disabled);
+DAWN_NATIVE_EXPORT bool GetConcurrentExecutionDisabled();
+DAWN_NATIVE_EXPORT void SetBatchedIndirectDispatchValidationDisabled(bool disabled);
+DAWN_NATIVE_EXPORT bool GetBatchedIndirectDispatchValidationDisabled();
+
 }  // namespace dawn::native
 
 #endif  // INCLUDE_DAWN_NATIVE_DAWNNATIVE_H_

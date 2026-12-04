@@ -66,8 +66,9 @@ class CommandRecordingContext : NonMovable {
 
     // Create a sequential compute pass by default.
     id<MTLComputeCommandEncoder> BeginCompute();
-    // Create configurable compute pass from a descriptor with serial dispatch type which commands
-    // are executed sequentially.
+    // Create a compute pass with an explicit Metal dispatch type (serial or concurrent).
+    id<MTLComputeCommandEncoder> BeginCompute(MTLDispatchType dispatchType);
+    // Create configurable compute pass from a descriptor with serial or concurrent dispatch type.
     id<MTLComputeCommandEncoder> BeginCompute(MTLComputePassDescriptor* descriptor);
     void EndCompute();
 

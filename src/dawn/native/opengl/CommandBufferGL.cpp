@@ -1226,6 +1226,12 @@ MaybeError CommandBuffer::Execute(const OpenGLFunctions& gl) {
                 break;
             }
 
+            case Command::CommandEncoderMemoryBarrier: {
+                mCommands.NextCommand<CommandEncoderMemoryBarrierCmd>();
+                gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
+                break;
+            }
+
             default:
                 DAWN_UNREACHABLE();
         }
@@ -1313,6 +1319,21 @@ MaybeError CommandBuffer::ExecuteComputePass(const OpenGLFunctions& gl) {
                 SetImmediatesCmd* cmd = mCommands.NextCommand<SetImmediatesCmd>();
                 Span<const std::byte> data = mCommands.NextData<std::byte>(cmd->size);
                 immediates.SetImmediates(cmd->offset, data);
+                break;
+            }
+
+            case Command::ComputePassIndirectBufferBarrier: {
+                mCommands.NextCommand<ComputePassIndirectBufferBarrierCmd>();
+                gl.MemoryBarrier(GL_COMMAND_BARRIER_BIT);
+                break;
+            }
+
+            case Command::ComputePassMemoryBarrier: {
+                mCommands.NextCommand<ComputePassMemoryBarrierCmd>();
+                gl.MemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT |
+                                 GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+                                 GL_TEXTURE_FETCH_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT |
+                                 GL_COMMAND_BARRIER_BIT);
                 break;
             }
 

@@ -453,6 +453,11 @@ static constexpr auto kFeatureInfo = std::to_array<FeatureEnumAndInfo>({
      {"Experimental support for the bindless sampling resource table",
       "https://github.com/gpuweb/gpuweb/blob/main/proposals/bindless.md",
       FeatureInfo::FeatureState::Experimental}},
+    {Feature::ChromiumExperimentalConcurrentExecution,
+     {"Experimental support for opt-in concurrent execution, including concurrent compute passes "
+      "and explicit encoder/pass memoryBarrier() synchronization",
+      "https://github.com/gpuweb/gpuweb/issues",
+      FeatureInfo::FeatureState::Experimental}},
     {Feature::SubgroupSizeControl,
      {"Support the \"enable subgroup_size_control;\" directive in WGSL.",
       "https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/tint/extensions/"

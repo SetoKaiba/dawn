@@ -1080,6 +1080,17 @@ MaybeValError ValidateComputePassDescriptor(const DeviceBase* device,
         return {};
     }
 
+    UnpackedPtr<ComputePassDescriptor> unpacked;
+    DAWN_TRY_ASSIGN(unpacked, ValidateAndUnpack(descriptor));
+
+    if (auto* concurrentExt = unpacked.Get<ComputePassDescriptorConcurrentDispatches>()) {
+        DAWN_INVALID_IF(
+            concurrentExt->concurrentDispatches &&
+                !device->HasFeature(Feature::ChromiumExperimentalConcurrentExecution),
+            "ComputePassDescriptorConcurrentDispatches requires the %s feature enabled.",
+            wgpu::FeatureName::ChromiumExperimentalConcurrentExecution);
+    }
+
     if (descriptor->timestampWrites != nullptr) {
         DAWN_TRY_CONTEXT(ValidatePassTimestampWrites(device, descriptor->timestampWrites),
                          "validating timestampWrites.");
@@ -1414,6 +1425,11 @@ Ref<ComputePassEncoder> CommandEncoder::BeginComputePass(const ComputePassDescri
 
             if (descriptor == nullptr) {
                 return {};
+            }
+
+            UnpackedPtr<ComputePassDescriptor> unpacked = Unpack(descriptor);
+            if (auto* concurrentExt = unpacked.Get<ComputePassDescriptorConcurrentDispatches>()) {
+                cmd->concurrentDispatches = concurrentExt->concurrentDispatches;
             }
 
             if (!descriptor->label.IsUndefined()) {
@@ -2419,6 +2435,24 @@ void CommandEncoder::APIWriteTimestamp(QuerySetBase* querySet, uint32_t queryInd
             return {};
         },
         "encoding %s.WriteTimestamp(%s, %u).", this, querySet, queryIndex);
+}
+
+void CommandEncoder::APIMemoryBarrier() {
+    mEncodingContext.TryEncode(
+        this,
+        [&](CommandAllocator* allocator) -> MaybeValError {
+            if (GetDevice()->IsValidationEnabled()) {
+                DAWN_INVALID_IF(
+                    !GetDevice()->HasFeature(Feature::ChromiumExperimentalConcurrentExecution),
+                    "memoryBarrier requires the %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalConcurrentExecution);
+            }
+
+            allocator->Allocate<CommandEncoderMemoryBarrierCmd>(
+                Command::CommandEncoderMemoryBarrier);
+            return {};
+        },
+        "encoding %s.MemoryBarrier().", this);
 }
 
 CommandBufferBase* CommandEncoder::APIFinish(const CommandBufferDescriptor* descriptor) {

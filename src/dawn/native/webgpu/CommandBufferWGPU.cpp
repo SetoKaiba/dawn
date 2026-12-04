@@ -91,8 +91,12 @@ void EncodeComputePass(const DawnProcTable& wgpu,
                        CommandIterator& commands,
                        BeginComputePassCmd* computePassCmd,
                        const ComputePassResourceUsage& resourceUsages) {
+    WGPUComputePassDescriptorConcurrentDispatches concurrentDesc{
+        .chain = {.next = nullptr, .sType = WGPUSType_ComputePassDescriptorConcurrentDispatches},
+        .concurrentDispatches = WGPU_TRUE,
+    };
     WGPUComputePassDescriptor passDescriptor{
-        .nextInChain = nullptr,
+        .nextInChain = computePassCmd->concurrentDispatches ? &concurrentDesc.chain : nullptr,
         .label = ToOutputStringView(computePassCmd->label),
         .timestampWrites = nullptr,
     };
@@ -193,6 +197,18 @@ void EncodeComputePass(const DawnProcTable& wgpu,
                                                      data.size());
                 break;
             }
+
+            case Command::ComputePassIndirectBufferBarrier: {
+                commands.NextCommand<ComputePassIndirectBufferBarrierCmd>();
+                break;
+            }
+
+            case Command::ComputePassMemoryBarrier: {
+                commands.NextCommand<ComputePassMemoryBarrierCmd>();
+                wgpu.computePassEncoderMemoryBarrier(passEncoder);
+                break;
+            }
+
 
             default: {
                 DAWN_UNREACHABLE();
@@ -1134,6 +1150,11 @@ ResultOrError<WGPUCommandBuffer> CommandBuffer::Encode() {
                 wgpu.commandEncoderWriteBuffer(innerEncoder,
                                                ToBackend(cmd->buffer)->GetInnerHandle(),
                                                cmd->offset, data.data(), data.size());
+                break;
+            }
+            case Command::CommandEncoderMemoryBarrier: {
+                mCommands.NextCommand<CommandEncoderMemoryBarrierCmd>();
+                wgpu.commandEncoderMemoryBarrier(innerEncoder);
                 break;
             }
             default:
