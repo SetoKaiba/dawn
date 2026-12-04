@@ -32,6 +32,7 @@
 #include <memory>
 
 #include "dawn/native/ObjectType_autogen.h"
+#include "dawn/native/ValidationUtils_autogen.h"
 #include "src/dawn/common/Range.h"
 #include "src/dawn/common/Strings.h"
 #include "src/dawn/native/Adapter.h"
@@ -47,6 +48,7 @@
 #include "src/dawn/native/PassResourceUsageTracker.h"
 #include "src/dawn/native/QuerySet.h"
 #include "src/dawn/native/ResourceTable.h"
+#include "src/dawn/native/Texture.h"
 #include "src/dawn/native/utils/NativeHelpers.h"
 #include "src/utils/compiler.h"
 
@@ -520,9 +522,12 @@ void ComputePassEncoder::APISetResourceTable(ResourceTableBase* table) {
         [&](CommandAllocator* allocator) -> MaybeValError {
             if (GetDevice()->IsValidationEnabled()) {
                 DAWN_INVALID_IF(
-                    !GetDevice()->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable),
-                    "setResourceTable requires the %s feature enabled.",
-                    wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable);
+                    !GetDevice()->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable) &&
+                        !GetDevice()->HasFeature(
+                            Feature::ChromiumExperimentalHeterogeneousResourceTable),
+                    "setResourceTable requires the %s or %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable,
+                    wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
                 if (table) {
                     DAWN_TRY(GetDevice()->ValidateObject(table));
                 }
@@ -541,6 +546,68 @@ void ComputePassEncoder::APISetResourceTable(ResourceTableBase* table) {
             return {};
         },
         "encoding %s.SetResourceTable(%s).", this, table);
+}
+
+void ComputePassEncoder::APISetResourceUsage(ResourceTableBase* table,
+                                             TextureBase* texture,
+                                             wgpu::ResourceTableUsage usage) {
+    mEncodingContext->TryEncode(
+        this,
+        [&](CommandAllocator* allocator) -> MaybeValError {
+            if (GetDevice()->IsValidationEnabled()) {
+                DAWN_INVALID_IF(
+                    !GetDevice()->HasFeature(
+                        Feature::ChromiumExperimentalHeterogeneousResourceTable),
+                    "setResourceUsage requires the %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+                DAWN_TRY(GetDevice()->ValidateObject(table));
+                DAWN_TRY(GetDevice()->ValidateObject(texture));
+                DAWN_TRY(ValidateResourceTableUsage(usage));
+            }
+
+            mUsageTracker.AddReferencedResourceTable(table);
+
+            SetResourceTableUsageCmd* cmd =
+                allocator->Allocate<SetResourceTableUsageCmd>(Command::SetResourceTableUsage);
+            cmd->table = table;
+            cmd->texture = texture;
+            cmd->usage = usage;
+            return {};
+        },
+        "encoding %s.SetResourceUsage(%s, %s, %s).", this, table, texture, usage);
+}
+
+void ComputePassEncoder::APISetBufferUsage(ResourceTableBase* table,
+                                           BufferBase* buffer,
+                                           wgpu::ResourceTableUsage usage) {
+    mEncodingContext->TryEncode(
+        this,
+        [&](CommandAllocator* allocator) -> MaybeValError {
+            if (GetDevice()->IsValidationEnabled()) {
+                DAWN_INVALID_IF(
+                    !GetDevice()->HasFeature(
+                        Feature::ChromiumExperimentalHeterogeneousResourceTable),
+                    "setBufferUsage requires the %s feature enabled.",
+                    wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+                DAWN_TRY(GetDevice()->ValidateObject(table));
+                DAWN_TRY(GetDevice()->ValidateObject(buffer));
+                DAWN_INVALID_IF(!(buffer->GetUsage() & wgpu::BufferUsage::Storage),
+                                "Buffer %s usage (%s) does not include %s.", buffer,
+                                buffer->GetUsage(), wgpu::BufferUsage::Storage);
+                DAWN_TRY(ValidateResourceTableUsage(usage));
+            }
+
+            mUsageTracker.AddReferencedResourceTable(table);
+
+            SetResourceTableBufferUsageCmd* cmd =
+                allocator->Allocate<SetResourceTableBufferUsageCmd>(
+                    Command::SetResourceTableBufferUsage);
+            cmd->table = table;
+            cmd->buffer = buffer;
+            cmd->usage = usage;
+            return {};
+        },
+        "encoding %s.SetBufferUsage(%s, %s, %s).", this, table, buffer, usage);
 }
 
 void ComputePassEncoder::APISetBindGroup(uint32_t groupIndexIn,

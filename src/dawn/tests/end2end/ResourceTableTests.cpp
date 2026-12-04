@@ -3261,5 +3261,1141 @@ DAWN_INSTANTIATE_TEST_P(ResourceTableBindfulInteractionTests,
 //   - BGL has unfilterable texture, bind-less filtering sampler, swap texture
 //   - bind-less unfilterable texture, BGL has filtering sampler, swap sampler
 
+class HeterogeneousResourceTableTests : public DawnTest {
+  protected:
+    void SetUp() override {
+        DawnTest::SetUp();
+        DAWN_TEST_UNSUPPORTED_IF(
+            !SupportsFeatures({wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable}));
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        std::vector<wgpu::FeatureName> features;
+        if (SupportsFeatures(
+                {wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable})) {
+            features.push_back(wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
+        }
+        if (SupportsFeatures({wgpu::FeatureName::TextureFormatsTier1})) {
+            features.push_back(wgpu::FeatureName::TextureFormatsTier1);
+        }
+        return features;
+    }
+
+    wgpu::TextureView CreateSampledView(const wgpu::Texture& tex) {
+        wgpu::TextureViewDescriptor desc;
+        desc.usage = wgpu::TextureUsage::TextureBinding;
+        return tex.CreateView(&desc);
+    }
+
+    wgpu::TextureView CreateStorageView(const wgpu::Texture& tex) {
+        wgpu::TextureViewDescriptor desc;
+        desc.usage = wgpu::TextureUsage::StorageBinding;
+        return tex.CreateView(&desc);
+    }
+};
+
+// Test format-less getResource<texture_storage_2d<f32, write>> writing into RGBA16Float,
+// RGB10A2Unorm, and RG11B10Ufloat textures and reading back on the GPU.
+TEST_P(HeterogeneousResourceTableTests, FormatlessStorageWriteMultipleFormats) {
+    const bool hasTier1 = device.HasFeature(wgpu::FeatureName::TextureFormatsTier1);
+
+    auto MakeStorageTex = [&](wgpu::TextureFormat format) {
+        wgpu::TextureDescriptor desc{
+            .usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::TextureBinding |
+                     wgpu::TextureUsage::CopySrc,
+            .size = {2, 2},
+            .format = format,
+        };
+        return device.CreateTexture(&desc);
+    };
+
+    wgpu::Texture texRGBA16F = MakeStorageTex(wgpu::TextureFormat::RGBA16Float);
+    wgpu::Texture texRGB10A2 = hasTier1 ? MakeStorageTex(wgpu::TextureFormat::RGB10A2Unorm)
+                                        : MakeStorageTex(wgpu::TextureFormat::RGBA16Float);
+    wgpu::Texture texRG11B10 = hasTier1 ? MakeStorageTex(wgpu::TextureFormat::RG11B10Ufloat)
+                                        : MakeStorageTex(wgpu::TextureFormat::RGBA16Float);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 6};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+
+    wgpu::BindingResource r0{.textureView = CreateStorageView(texRGBA16F)};
+    wgpu::BindingResource r1{.textureView = CreateStorageView(texRGB10A2)};
+    wgpu::BindingResource r2{.textureView = CreateStorageView(texRG11B10)};
+    wgpu::BindingResource r3{.textureView = CreateSampledView(texRGBA16F)};
+    wgpu::BindingResource r4{.textureView = CreateSampledView(texRGB10A2)};
+    wgpu::BindingResource r5{.textureView = CreateSampledView(texRG11B10)};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &r0));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &r1));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(2, &r2));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(3, &r3));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(4, &r4));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(5, &r5));
+
+    table.SetResourceUsage(texRGBA16F, wgpu::ResourceTableUsage::Writable);
+    table.SetResourceUsage(texRGB10A2, wgpu::ResourceTableUsage::Writable);
+    table.SetResourceUsage(texRG11B10, wgpu::ResourceTableUsage::Writable);
+
+    wgpu::ComputePipelineDescriptor writeDesc;
+    writeDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @compute @workgroup_size(1) fn main() {
+            let t0 = getResource<texture_storage_2d<f32, write>>(0);
+            let t1 = getResource<texture_storage_2d<f32, write>>(1);
+            let t2 = getResource<texture_storage_2d<f32, write>>(2);
+            textureStore(t0, vec2i(1, 0), vec4f(0.5, 1.0, 0.25, 1.0));
+            textureStore(t1, vec2i(0, 1), vec4f(1.0, 0.0, 1.0, 1.0));
+            textureStore(t2, vec2i(1, 1), vec4f(2.0, 0.5, 4.0, 1.0));
+        }
+    )");
+    wgpu::ComputePipeline writePipeline = device.CreateComputePipeline(&writeDesc);
+
+    wgpu::ComputePipelineDescriptor readDesc;
+    readDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> outVals : array<vec4f, 3>;
+
+        @compute @workgroup_size(1) fn main() {
+            let t0 = getResource<texture_2d<f32>>(3);
+            let t1 = getResource<texture_2d<f32>>(4);
+            let t2 = getResource<texture_2d<f32>>(5);
+            outVals[0] = textureLoad(t0, vec2i(1, 0), 0);
+            outVals[1] = textureLoad(t1, vec2i(0, 1), 0);
+            outVals[2] = textureLoad(t2, vec2i(1, 1), 0);
+        }
+    )");
+    wgpu::ComputePipeline readPipeline = device.CreateComputePipeline(&readDesc);
+
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(float) * 12,
+    };
+    wgpu::Buffer outBuffer = device.CreateBuffer(&outDesc);
+    wgpu::BindGroup readBG =
+        utils::MakeBindGroup(device, readPipeline.GetBindGroupLayout(0), {{0, outBuffer}});
+
+    wgpu::BufferDescriptor rawReadbackDesc{
+        .usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc,
+        .size = 256,
+    };
+    wgpu::Buffer rawRGBA16F = device.CreateBuffer(&rawReadbackDesc);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    {
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(writePipeline);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+    }
+
+    encoder.SetResourceUsage(table, texRGBA16F, wgpu::ResourceTableUsage::ReadOnly);
+    encoder.SetResourceUsage(table, texRGB10A2, wgpu::ResourceTableUsage::ReadOnly);
+    encoder.SetResourceUsage(table, texRG11B10, wgpu::ResourceTableUsage::ReadOnly);
+
+    {
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(readPipeline);
+        pass.SetBindGroup(0, readBG);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+    }
+
+    {
+        wgpu::TexelCopyTextureInfo src = utils::CreateTexelCopyTextureInfo(texRGBA16F, 0, {1, 0, 0});
+        wgpu::TexelCopyBufferInfo dst = utils::CreateTexelCopyBufferInfo(rawRGBA16F, 0, 256);
+        wgpu::Extent3D extent = {1, 1, 1};
+        encoder.CopyTextureToBuffer(&src, &dst, &extent);
+    }
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<float, 12> expected = {
+        0.5f, 1.0f, 0.25f, 1.0f,  // RGBA16Float
+        1.0f, 0.0f, 1.0f,  1.0f,  // RGB10A2Unorm
+        2.0f, 0.5f, 4.0f,  1.0f,  // RG11B10Ufloat
+    };
+    EXPECT_BUFFER_FLOAT_RANGE_EQ(expected.data(), outBuffer, 0, expected.size());
+
+    // Verify raw fp16 bits in RGBA16Float at (1, 0): 0.5=0x3800, 1.0=0x3C00, 0.25=0x3400, 1.0=0x3C00.
+    const std::array<uint16_t, 4> expectedFp16 = {0x3800, 0x3C00, 0x3400, 0x3C00};
+    EXPECT_BUFFER_U16_RANGE_EQ(expectedFp16.data(), rawRGBA16F, 0, expectedFp16.size());
+}
+
+// Test getResource<texture_storage_2d<u32, read_write>> read-modify-write and textureDimensions.
+TEST_P(HeterogeneousResourceTableTests, StorageReadWriteAndDimensions) {
+    constexpr uint32_t kWidth = 4;
+    constexpr uint32_t kHeight = 2;
+
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::CopyDst |
+                 wgpu::TextureUsage::CopySrc,
+        .size = {kWidth, kHeight},
+        .format = wgpu::TextureFormat::R32Uint,
+    };
+    wgpu::Texture tex = device.CreateTexture(&tDesc);
+
+    const uint32_t rowU32s = kTextureBytesPerRowAlignment / sizeof(uint32_t);
+    std::vector<uint32_t> initData(rowU32s * kHeight, 0u);
+    for (uint32_t y = 0; y < kHeight; ++y) {
+        for (uint32_t x = 0; x < kWidth; ++x) {
+            initData[y * rowU32s + x] = (y * kWidth + x + 1u) * 10u;
+        }
+    }
+    wgpu::TexelCopyTextureInfo dstInfo = utils::CreateTexelCopyTextureInfo(tex);
+    wgpu::TexelCopyBufferLayout srcLayout = {.bytesPerRow = kTextureBytesPerRowAlignment};
+    wgpu::Extent3D writeSize = {kWidth, kHeight, 1};
+    queue.WriteTexture(&dstInfo, initData.data(), initData.size() * sizeof(uint32_t), &srcLayout,
+                       &writeSize);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 1};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource res{.textureView = CreateStorageView(tex)};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &res));
+    table.SetResourceUsage(tex, wgpu::ResourceTableUsage::Writable);
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> info : array<u32, 4>;
+
+        @compute @workgroup_size(4, 2)
+        fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let t = getResource<texture_storage_2d<u32, read_write>>(0);
+            let dims = textureDimensions(t);
+            if (gid.x == 0u && gid.y == 0u) {
+                info[0] = dims.x;
+                info[1] = dims.y;
+                info[2] = u32(hasResource<texture_storage_2d<u32, read_write>>(0));
+                info[3] = u32(hasResource<texture_storage_2d<u32, write>>(0));
+            }
+            if (gid.x < dims.x && gid.y < dims.y) {
+                let prev = textureLoad(t, vec2i(gid.xy)).x;
+                textureStore(t, vec2i(gid.xy), vec4u(prev + 100u + gid.x + gid.y * 10u, 0u, 0u, 0u));
+            }
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    wgpu::BufferDescriptor infoDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 4,
+    };
+    wgpu::Buffer infoBuffer = device.CreateBuffer(&infoDesc);
+    wgpu::BindGroup bg =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, infoBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetResourceTable(table);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bg);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 4> expectedInfo = {kWidth, kHeight, 1u, 1u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedInfo.data(), infoBuffer, 0, expectedInfo.size());
+
+    for (uint32_t y = 0; y < kHeight; ++y) {
+        for (uint32_t x = 0; x < kWidth; ++x) {
+            uint32_t expectedVal = (y * kWidth + x + 1u) * 10u + 100u + x + y * 10u;
+            EXPECT_PIXEL_U32_EQ(expectedVal, tex, x, y);
+        }
+    }
+}
+
+// Test out-of-bounds and type-mismatch storage texture accesses fall back safely to default
+// dummy storage textures without GPU hang, corruption, or validation errors.
+TEST_P(HeterogeneousResourceTableTests, OutOfBoundsAndTypeMismatchSafeDummyWrite) {
+    wgpu::TextureDescriptor f32Desc{
+        .usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::CopySrc,
+        .size = {1, 1},
+        .format = wgpu::TextureFormat::R32Float,
+    };
+    wgpu::Texture texF32 = device.CreateTexture(&f32Desc);
+
+    wgpu::TextureDescriptor rgbaDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst |
+                 wgpu::TextureUsage::CopySrc,
+        .size = {1, 1},
+        .format = wgpu::TextureFormat::RGBA8Unorm,
+    };
+    wgpu::Texture texRGBA = device.CreateTexture(&rgbaDesc);
+    const utils::RGBA8 kSentinel(12, 34, 56, 78);
+    {
+        wgpu::TexelCopyTextureInfo dst = utils::CreateTexelCopyTextureInfo(texRGBA);
+        wgpu::TexelCopyBufferLayout layout = {};
+        wgpu::Extent3D size = {1, 1, 1};
+        queue.WriteTexture(&dst, &kSentinel, sizeof(kSentinel), &layout, &size);
+    }
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource r0{.textureView = CreateStorageView(texF32)};
+    wgpu::BindingResource r1{.textureView = CreateSampledView(texRGBA)};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &r0));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &r1));
+    table.SetResourceUsage(texF32, wgpu::ResourceTableUsage::Writable);
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> flags : array<u32, 6>;
+
+        @compute @workgroup_size(1) fn main() {
+            flags[0] = u32(hasResource<texture_storage_2d<f32, write>>(0));
+            flags[1] = u32(hasResource<texture_storage_2d<u32, write>>(0));
+            flags[2] = u32(hasResource<texture_storage_2d<f32, write>>(1));
+            flags[3] = u32(hasResource<texture_storage_2d<f32, write>>(99));
+            flags[4] = u32(hasResource<texture_storage_2d<f32, read_write>>(99));
+            flags[5] = u32(hasResource<texture_2d<f32>>(1));
+
+            // Type-mismatched and out-of-bounds writes must safely target default dummy storage.
+            textureStore(getResource<texture_storage_2d<u32, write>>(0), vec2i(0, 0), vec4u(123u));
+            textureStore(getResource<texture_storage_2d<f32, write>>(1), vec2i(0, 0), vec4f(9.0));
+            textureStore(getResource<texture_storage_2d<f32, write>>(99), vec2i(0, 0), vec4f(7.0));
+            textureStore(getResource<texture_storage_2d<f32, read_write>>(99), vec2i(0, 0), vec4f(5.0));
+
+            // Valid write to slot 0.
+            textureStore(getResource<texture_storage_2d<f32, write>>(0), vec2i(0, 0), vec4f(42.0, 0.0, 0.0, 0.0));
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    wgpu::BufferDescriptor flagsDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 6,
+    };
+    wgpu::Buffer flagsBuffer = device.CreateBuffer(&flagsDesc);
+    wgpu::BindGroup bg =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, flagsBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetResourceTable(table);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bg);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 6> expectedFlags = {1u, 0u, 0u, 0u, 0u, 1u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedFlags.data(), flagsBuffer, 0, expectedFlags.size());
+    EXPECT_PIXEL_FLOAT_EQ(42.0f, texF32, 0, 0);
+    EXPECT_PIXEL_RGBA8_EQ(kSentinel, texRGBA, 0, 0);
+}
+
+// Test SetResourceUsage(None / ReadOnly / Writable / ReadWrite) transitions (including before
+// dispatch 0 and between dispatches inside a compute pass), RenderPass attachment auto-hiding,
+// and ComputePass ReadWrite reading one storage-capable texture's sampled slot while writing
+// another's storage slot.
+TEST_P(HeterogeneousResourceTableTests, SetResourceUsageTransitionsAndRenderPassAutoHiding) {
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::StorageBinding |
+                 wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopyDst |
+                 wgpu::TextureUsage::CopySrc,
+        .size = {1, 1},
+        .format = wgpu::TextureFormat::R32Uint,
+    };
+    wgpu::Texture texA = device.CreateTexture(&tDesc);
+    wgpu::Texture texB = device.CreateTexture(&tDesc);
+
+    auto InitU32Tex = [&](const wgpu::Texture& tex, uint32_t value) {
+        wgpu::TexelCopyTextureInfo dst = utils::CreateTexelCopyTextureInfo(tex);
+        wgpu::TexelCopyBufferLayout layout = {};
+        wgpu::Extent3D size = {1, 1, 1};
+        queue.WriteTexture(&dst, &value, sizeof(value), &layout, &size);
+    };
+    InitU32Tex(texA, 11u);
+    InitU32Tex(texB, 22u);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 4};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource r0{.textureView = CreateSampledView(texA)};
+    wgpu::BindingResource r1{.textureView = CreateStorageView(texA)};
+    wgpu::BindingResource r2{.textureView = CreateSampledView(texB)};
+    wgpu::BindingResource r3{.textureView = CreateStorageView(texB)};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &r0));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &r1));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(2, &r2));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(3, &r3));
+
+    // Step A pipeline: records visibility bits at immediate offset and optionally writes/copies.
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> results : array<u32>;
+        var<immediate> mode : u32;
+
+        @compute @workgroup_size(1) fn main() {
+            let base = mode * 4u;
+            results[base + 0u] = u32(hasResource<texture_2d<u32>>(0));
+            results[base + 1u] = u32(hasResource<texture_storage_2d<u32, read_write>>(1));
+            results[base + 2u] = u32(hasResource<texture_2d<u32>>(2));
+            results[base + 3u] = u32(hasResource<texture_storage_2d<u32, read_write>>(3));
+
+            if (mode == 2u) {
+                // texA is Writable: write 33u to texA storage slot 1.
+                let dstA = getResource<texture_storage_2d<u32, write>>(1);
+                textureStore(dstA, vec2i(0, 0), vec4u(33u, 0u, 0u, 0u));
+            } else if (mode == 3u) {
+                // Both texA and texB are WritableUnsynchronized: read texA storage slot 1 and
+                // write texB storage slot 3.
+                let srcA = getResource<texture_storage_2d<u32, read_write>>(1);
+                let dstB = getResource<texture_storage_2d<u32, write>>(3);
+                let v = textureLoad(srcA, vec2i(0, 0)).x;
+                textureStore(dstB, vec2i(0, 0), vec4u(v + 100u, 0u, 0u, 0u));
+            } else if (mode == 4u) {
+                // After RenderPass cleared texB to 77u, read texB via storage slot 3.
+                let srcB = getResource<texture_storage_2d<u32, read_write>>(3);
+                results[base + 3u] = textureLoad(srcB, vec2i(0, 0)).x;
+            }
+        }
+    )");
+    wgpu::ComputePipeline csPipeline = device.CreateComputePipeline(&csDesc);
+
+    // Step B render pipeline: renders into texB (clearing to 77u) while inspecting ResourceTable.
+    wgpu::ShaderModule renderModule = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @vertex fn vs() -> @builtin(position) vec4f {
+            return vec4f(0.0, 0.0, 0.5, 1.0);
+        }
+
+        @group(0) @binding(0) var<storage, read_write> renderOut : array<u32, 3>;
+
+        @fragment fn fs() -> @location(0) u32 {
+            renderOut[0] = u32(hasResource<texture_2d<u32>>(0));
+            renderOut[1] = u32(hasResource<texture_2d<u32>>(2));
+            renderOut[2] = textureLoad(getResource<texture_2d<u32>>(0), vec2i(0, 0), 0).x;
+            return 77u;
+        }
+    )");
+    utils::ComboRenderPipelineDescriptor rpDesc;
+    rpDesc.vertex.module = renderModule;
+    rpDesc.cFragment.module = renderModule;
+    rpDesc.cFragment.targetCount = 1;
+    rpDesc.cTargets[0].format = wgpu::TextureFormat::R32Uint;
+    rpDesc.primitive.topology = wgpu::PrimitiveTopology::PointList;
+    wgpu::RenderPipeline renderPipeline = device.CreateRenderPipeline(&rpDesc);
+
+    wgpu::BufferDescriptor resultsDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 20,
+    };
+    wgpu::Buffer resultsBuffer = device.CreateBuffer(&resultsDesc);
+    wgpu::BindGroup csBG =
+        utils::MakeBindGroup(device, csPipeline.GetBindGroupLayout(0), {{0, resultsBuffer}});
+
+    wgpu::BufferDescriptor renderOutDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 3,
+    };
+    wgpu::Buffer renderOutBuffer = device.CreateBuffer(&renderOutDesc);
+    wgpu::BindGroup rpBG =
+        utils::MakeBindGroup(device, renderPipeline.GetBindGroupLayout(0), {{0, renderOutBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    {
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(csPipeline);
+        pass.SetBindGroup(0, csBG);
+
+        // Dispatch 0: SetResourceUsage BEFORE dispatch 0 -> texA = None (texB remains ReadOnly).
+        pass.SetResourceUsage(table, texA, wgpu::ResourceTableUsage::None);
+        uint32_t mode = 0u;
+        pass.SetImmediates(0, &mode, sizeof(mode));
+        pass.DispatchWorkgroups(1);
+
+        // Dispatch 1: texA = ReadOnly.
+        pass.SetResourceUsage(table, texA, wgpu::ResourceTableUsage::ReadOnly);
+        mode = 1u;
+        pass.SetImmediates(0, &mode, sizeof(mode));
+        pass.DispatchWorkgroups(1);
+
+        // Dispatch 2: texA = Writable (writes 33u into texA).
+        pass.SetResourceUsage(table, texA, wgpu::ResourceTableUsage::Writable);
+        mode = 2u;
+        pass.SetImmediates(0, &mode, sizeof(mode));
+        pass.DispatchWorkgroups(1);
+
+        // Dispatch 3: texA = WritableUnsynchronized, texB = WritableUnsynchronized
+        // (texB usage transition flushes/syncs the encoder so texA's 33u write is visible).
+        pass.SetResourceUsage(table, texA, wgpu::ResourceTableUsage::WritableUnsynchronized);
+        pass.SetResourceUsage(table, texB, wgpu::ResourceTableUsage::WritableUnsynchronized);
+        mode = 3u;
+        pass.SetImmediates(0, &mode, sizeof(mode));
+        pass.DispatchWorkgroups(1);
+
+        pass.End();
+    }
+
+    // Verify texB got 133u before RenderPass overwrites it.
+    wgpu::BufferDescriptor midTexBDesc{
+        .usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc,
+        .size = 256,
+    };
+    wgpu::Buffer midTexB = device.CreateBuffer(&midTexBDesc);
+    {
+        wgpu::TexelCopyTextureInfo src = utils::CreateTexelCopyTextureInfo(texB);
+        wgpu::TexelCopyBufferInfo dst = utils::CreateTexelCopyBufferInfo(midTexB, 0, 256);
+        wgpu::Extent3D extent = {1, 1, 1};
+        encoder.CopyTextureToBuffer(&src, &dst, &extent);
+    }
+
+    // Step B: CommandEncoder::SetResourceUsage + RenderPass attachment auto-hiding on texB.
+    encoder.SetResourceUsage(table, texA, wgpu::ResourceTableUsage::ReadOnly);
+    {
+        wgpu::RenderPassColorAttachment colorAttachment{
+            .view = texB.CreateView(),
+            .loadOp = wgpu::LoadOp::Clear,
+            .storeOp = wgpu::StoreOp::Store,
+            .clearValue = {.r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0},
+        };
+        wgpu::RenderPassDescriptor rpInfo{
+            .colorAttachmentCount = 1,
+            .colorAttachments = &colorAttachment,
+        };
+        wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&rpInfo);
+        pass.SetResourceTable(table);
+        pass.SetPipeline(renderPipeline);
+        pass.SetBindGroup(0, rpBG);
+        pass.Draw(1);
+        pass.End();
+    }
+
+    // Step C: After RenderPass, texB (still ReadWrite) must be unhidden and read back 77u.
+    {
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(csPipeline);
+        pass.SetBindGroup(0, csBG);
+        uint32_t mode = 4u;
+        pass.SetImmediates(0, &mode, sizeof(mode));
+        pass.DispatchWorkgroups(1);
+        pass.End();
+    }
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 20> expectedResults = {
+        0u, 0u, 1u, 0u,   // mode 0: texA=None, texB=ReadOnly
+        1u, 0u, 1u, 0u,   // mode 1: texA=ReadOnly, texB=ReadOnly
+        0u, 1u, 1u, 0u,   // mode 2: texA=Writable, texB=ReadOnly
+        0u, 1u, 0u, 1u,   // mode 3: texA=WritableUnsynchronized, texB=WritableUnsynchronized
+        1u, 0u, 0u, 77u,  // mode 4: texA=ReadOnly, texB=WritableUnsynchronized (unhidden -> 77u)
+    };
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedResults.data(), resultsBuffer, 0, expectedResults.size());
+    EXPECT_BUFFER_U32_EQ(133u, midTexB, 0);
+
+    const std::array<uint32_t, 3> expectedRenderOut = {1u, 0u, 33u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedRenderOut.data(), renderOutBuffer, 0,
+                               expectedRenderOut.size());
+    EXPECT_PIXEL_U32_EQ(33u, texA, 0, 0);
+    EXPECT_PIXEL_U32_EQ(77u, texB, 0, 0);
+}
+
+// Test ResourceTable alongside multiple bind groups when rebinding later bind groups.
+TEST_P(HeterogeneousResourceTableTests, MultipleBindGroupsRebindWithResourceTable) {
+    wgpu::TextureDescriptor tDesc{
+        .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
+        .size = {1, 1},
+        .format = wgpu::TextureFormat::R32Uint,
+    };
+    wgpu::Texture tex = device.CreateTexture(&tDesc);
+    uint32_t texVal = 7u;
+    wgpu::TexelCopyTextureInfo dstInfo = utils::CreateTexelCopyTextureInfo(tex);
+    wgpu::TexelCopyBufferLayout layout = {};
+    wgpu::Extent3D size = {1, 1, 1};
+    queue.WriteTexture(&dstInfo, &texVal, sizeof(texVal), &layout, &size);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 1};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource res{.textureView = CreateSampledView(tex)};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &res));
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read> bufA : u32;
+        @group(1) @binding(0) var<storage, read> bufB : u32;
+        @group(2) @binding(0) var<storage, read_write> outBuf : u32;
+
+        @compute @workgroup_size(1) fn main() {
+            let t = getResource<texture_2d<u32>>(0);
+            outBuf = bufA + bufB + textureLoad(t, vec2i(0, 0), 0).x;
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    wgpu::Buffer bufA =
+        utils::CreateBufferFromData(device, wgpu::BufferUsage::Storage, {uint32_t{1000u}});
+    wgpu::Buffer bufB1 =
+        utils::CreateBufferFromData(device, wgpu::BufferUsage::Storage, {uint32_t{1u}});
+    wgpu::Buffer bufB2 =
+        utils::CreateBufferFromData(device, wgpu::BufferUsage::Storage, {uint32_t{2u}});
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t),
+    };
+    wgpu::Buffer out1 = device.CreateBuffer(&outDesc);
+    wgpu::Buffer out2 = device.CreateBuffer(&outDesc);
+
+    wgpu::BindGroup bg0 = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, bufA}});
+    wgpu::BindGroup bg1a =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(1), {{0, bufB1}});
+    wgpu::BindGroup bg1b =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(1), {{0, bufB2}});
+    wgpu::BindGroup bg2a =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(2), {{0, out1}});
+    wgpu::BindGroup bg2b =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(2), {{0, out2}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetResourceTable(table);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bg0);
+    pass.SetBindGroup(1, bg1a);
+    pass.SetBindGroup(2, bg2a);
+    pass.DispatchWorkgroups(1);
+
+    // Rebind only @group(1) and @group(2); @group(0) must stay intact.
+    pass.SetBindGroup(1, bg1b);
+    pass.SetBindGroup(2, bg2b);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER_U32_EQ(1008u, out1, 0);
+    EXPECT_BUFFER_U32_EQ(1009u, out2, 0);
+}
+
+// Test storage_buffer<read> and storage_buffer<read_write> bufferLoad/2/4, bufferStore/2/4,
+// bufferLength, 4-byte aligned (non-16B) vector offsets, and non-zero binding offset/subrange.
+TEST_P(HeterogeneousResourceTableTests, StorageBufferLoadStoreLengthAndSubrange) {
+    std::array<uint32_t, 16> srcData{};
+    for (uint32_t i = 0; i < 16; ++i) {
+        srcData[i] = 10u + i;
+    }
+    wgpu::Buffer srcBuf = utils::CreateBufferFromData(
+        device, srcData.data(), sizeof(srcData),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+
+    wgpu::BufferDescriptor dstDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = 64,
+    };
+    wgpu::Buffer dstBuf = device.CreateBuffer(&dstDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 4};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource r0{.buffer = srcBuf};  // whole 64B: [10..25]
+    wgpu::BindingResource r1{.buffer = srcBuf, .offset = 8, .size = 32};  // subrange 32B: [12..19]
+    wgpu::BindingResource r2{.buffer = dstBuf};                           // whole 64B
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &r0));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &r1));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(2, &r2));
+    table.SetBufferUsage(dstBuf, wgpu::ResourceTableUsage::Writable);
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @compute @workgroup_size(1) fn main() {
+            let full_ro : storage_buffer<read> = getResource<storage_buffer<read>>(0u);
+            let sub_ro : storage_buffer<read> = getResource<storage_buffer<read>>(1u);
+            let dst : storage_buffer<read_write> = getResource<storage_buffer<read_write>>(2u);
+
+            let v0 = bufferLoad(sub_ro, 0u);          // 12
+            let v2 = bufferLoad2(sub_ro, 4u);         // (13, 14) at non-8B offset
+            let v4 = bufferLoad4(sub_ro, 12u);        // (15, 16, 17, 18) at non-16B offset
+            let vLast = bufferLoad(sub_ro, 28u);      // 19
+
+            bufferStore(dst, 0u, v0);                 // dst[0] = 12
+            bufferStore2(dst, 4u, v2);                // dst[1..2] = 13, 14 (non-8B offset)
+            bufferStore4(dst, 12u, v4);               // dst[3..6] = 15, 16, 17, 18 (non-16B offset)
+            bufferStore(dst, 28u, vLast);             // dst[7] = 19
+            bufferStore(dst, 32u, bufferLength(full_ro));  // dst[8] = 64
+            bufferStore(dst, 36u, bufferLength(sub_ro));   // dst[9] = 32
+            bufferStore(dst, 40u, bufferLength(dst));      // dst[10] = 64
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetResourceTable(table);
+    pass.SetPipeline(pipeline);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 11> expected = {12u, 13u, 14u, 15u, 16u, 17u,
+                                               18u, 19u, 64u, 32u, 64u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), dstBuf, 0, expected.size());
+}
+
+// Test ConvertsFrom (storage_buffer<read> accepts ReadOnly, Writable, and WritableUnsynchronized;
+// storage_buffer<read_write> accepts only Writable and WritableUnsynchronized) and SetBufferUsage.
+TEST_P(HeterogeneousResourceTableTests, StorageBufferConvertsFromAndUsageTransitions) {
+    const std::array<uint32_t, 4> initA = {111u, 222u, 333u, 444u};
+    wgpu::Buffer bufA = utils::CreateBufferFromData(
+        device, initA.data(), sizeof(initA),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+    wgpu::BufferDescriptor bufBDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = 16,
+    };
+    wgpu::Buffer bufB = device.CreateBuffer(&bufBDesc);
+
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 16,
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource rA{.buffer = bufA};
+    wgpu::BindingResource rB{.buffer = bufB};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &rA));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &rB));
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> outData : array<u32, 16>;
+        var<immediate> mode : u32;
+
+        @compute @workgroup_size(1) fn main() {
+            let base = mode * 4u;
+            outData[base + 0u] = u32(hasResource<storage_buffer<read>>(0u));
+            outData[base + 1u] = u32(hasResource<storage_buffer<read_write>>(0u));
+            outData[base + 2u] = u32(hasResource<storage_buffer<read>>(1u));
+            outData[base + 3u] = u32(hasResource<storage_buffer<read_write>>(1u));
+
+            if (mode == 0u) {
+                // bufA is ReadOnly: read_write store must target default buffer, NOT bufA!
+                bufferStore(getResource<storage_buffer<read_write>>(0u), 0u, 999u);
+            } else if (mode == 1u) {
+                // bufA is Writable, bufB is WritableUnsynchronized.
+                let a_rw = getResource<storage_buffer<read_write>>(0u);
+                let b_rw = getResource<storage_buffer<read_write>>(1u);
+                let oldA = bufferLoad(a_rw, 0u);
+                bufferStore(a_rw, 0u, oldA + 444u);  // 555
+                bufferStore(b_rw, 0u, 777u);
+            } else if (mode == 2u) {
+                // bufA is Writable (triggers auto-barrier) and bufB is WritableUnsynchronized:
+                // read BOTH via storage_buffer<read>!
+                let a_ro = getResource<storage_buffer<read>>(0u);
+                let b_ro = getResource<storage_buffer<read>>(1u);
+                outData[base + 3u] = bufferLoad(a_ro, 0u) + bufferLoad(b_ro, 0u);  // 1332
+            }
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+    wgpu::BindGroup bg = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, outBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetResourceTable(table);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bg);
+
+    // Mode 0: both ReadOnly (default).
+    uint32_t mode = 0u;
+    pass.SetImmediates(0, &mode, sizeof(mode));
+    pass.DispatchWorkgroups(1);
+
+    // Mode 1: bufA = Writable, bufB = WritableUnsynchronized.
+    pass.SetBufferUsage(table, bufA, wgpu::ResourceTableUsage::Writable);
+    pass.SetBufferUsage(table, bufB, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    mode = 1u;
+    pass.SetImmediates(0, &mode, sizeof(mode));
+    pass.DispatchWorkgroups(1);
+
+    // Mode 2: bufA remains Writable (auto-barrier syncs both buffers) and bufB is WritableUnsynchronized.
+    mode = 2u;
+    pass.SetImmediates(0, &mode, sizeof(mode));
+    pass.DispatchWorkgroups(1);
+
+    // Mode 3: bufA = None, bufB = ReadOnly.
+    pass.SetBufferUsage(table, bufA, wgpu::ResourceTableUsage::None);
+    pass.SetBufferUsage(table, bufB, wgpu::ResourceTableUsage::ReadOnly);
+    mode = 3u;
+    pass.SetImmediates(0, &mode, sizeof(mode));
+    pass.DispatchWorkgroups(1);
+
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 16> expectedOut = {
+        1u, 0u, 1u, 0u,     // mode 0: ReadOnly, ReadOnly
+        1u, 1u, 1u, 1u,     // mode 1: Writable, WritableUnsynchronized (ConvertsFrom!)
+        1u, 1u, 1u, 1332u,  // mode 2: Writable + WritableUnsynchronized, read via storage_buffer<read>
+        0u, 0u, 1u, 0u,     // mode 3: None, ReadOnly
+    };
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedOut.data(), outBuf, 0, expectedOut.size());
+    EXPECT_BUFFER_U32_EQ(555u, bufA, 0);
+    EXPECT_BUFFER_U32_EQ(777u, bufB, 0);
+}
+
+// Test out-of-bounds slot/offset clamping, uint32 wraparound safety, and default read/rw isolation.
+TEST_P(HeterogeneousResourceTableTests, StorageBufferOutOfBoundsClampingAndDefaultIsolation) {
+    const std::array<uint32_t, 4> initVals = {0x11u, 0x22u, 0x33u, 0x44u};
+    wgpu::Buffer buf = utils::CreateBufferFromData(
+        device, initVals.data(), sizeof(initVals),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 16,
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource r0{.buffer = buf};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &r0));
+    table.SetBufferUsage(buf, wgpu::ResourceTableUsage::WritableUnsynchronized);
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> outData : array<u32, 16>;
+
+        @compute @workgroup_size(1) fn main() {
+            // Write to invalid slot's read_write default buffer; read-only default must stay 0!
+            let bad_rw = getResource<storage_buffer<read_write>>(99u);
+            bufferStore(bad_rw, 0u, 0xDEADBEEFu);
+            let bad_ro = getResource<storage_buffer<read>>(99u);
+            outData[0] = bufferLoad(bad_ro, 0u);
+            outData[1] = bufferLength(bad_ro);
+
+            // Empty slot 1 must report false and read 0.
+            let empty_ro = getResource<storage_buffer<read>>(1u);
+            outData[2] = u32(hasResource<storage_buffer<read>>(1u));
+            outData[3] = bufferLoad(empty_ro, 0u);
+
+            // Valid 16-byte buffer at slot 0: test OOB & u32 wraparound offsets.
+            let b = getResource<storage_buffer<read_write>>(0u);
+            outData[4] = bufferLoad(b, 16u);                  // exact OOB -> 0
+            let oob2 = bufferLoad2(b, 12u);                   // 12 + 8 > 16 -> (0, 0)
+            outData[5] = oob2.x | oob2.y;
+            let oob4 = bufferLoad4(b, 4u);                    // 4 + 16 > 16 -> (0, 0, 0, 0)
+            outData[6] = oob4.x | oob4.y | oob4.z | oob4.w;
+            outData[7] = bufferLoad(b, 0xFFFFFFFCu);          // wraparound trap -> 0
+            let wrap4 = bufferLoad4(b, 0xFFFFFFF0u);          // wraparound trap -> (0,0,0,0)
+            outData[8] = wrap4.x | wrap4.y | wrap4.z | wrap4.w;
+
+            // OOB & wraparound stores must be ignored and must not corrupt buf[0..3].
+            bufferStore(b, 16u, 0xBADu);
+            bufferStore2(b, 12u, vec2u(0xBADu));
+            bufferStore4(b, 4u, vec4u(0xBADu));
+            bufferStore(b, 0xFFFFFFFCu, 0xBADu);
+            outData[9] = bufferAtomicAdd(b, 16u, 1u);
+            outData[10] = bufferAtomicAdd(b, 0xFFFFFFFCu, 1u);
+            outData[11] = bufferLoad(b, 0u);                  // still 0x11
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+    wgpu::BindGroup bg = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, outBuf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetResourceTable(table);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bg);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 12> expectedOut = {
+        0u, 64u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x11u,
+    };
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedOut.data(), outBuf, 0, expectedOut.size());
+    EXPECT_BUFFER_U32_RANGE_EQ(initVals.data(), buf, 0, initVals.size());
+}
+
+// Test all 11 bufferAtomic* builtins across 64 concurrent threads.
+TEST_P(HeterogeneousResourceTableTests, StorageBufferAtomics) {
+    const std::array<uint32_t, 12> initData = {
+        0u,           // [0] Add -> 64*65/2 = 2080
+        10000u,       // [1] Sub -> 10000 - 64*10 = 9360
+        0u,           // [2] Max -> 63*3 + 5 = 194
+        9999u,        // [3] Min -> 17
+        0xFFFFFFFFu,  // [4] And -> 0xFFFFFF00u
+        0u,           // [5] Or  -> 0x0000FFFFu
+        0u,           // [6] Xor -> 0b111 = 7u
+        42u,          // [7] Exchange -> 99, CAS(50->123) fail, CAS(99->777) ok -> 777
+        0u,           // [8] old1 (42)
+        0u,           // [9] old2 (99)
+        0u,           // [10] old3 (99)
+        0u,           // [11] atomicLoad(777)
+    };
+    wgpu::Buffer atomicBuf = utils::CreateBufferFromData(
+        device, initData.data(), sizeof(initData),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 1};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource r0{.buffer = atomicBuf};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &r0));
+    table.SetBufferUsage(atomicBuf, wgpu::ResourceTableUsage::WritableUnsynchronized);
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) gid : vec3u) {
+            let tid = gid.x;
+            let b = getResource<storage_buffer<read_write>>(0u);
+
+            _ = bufferAtomicAdd(b, 0u, tid + 1u);
+            _ = bufferAtomicSub(b, 4u, 10u);
+            _ = bufferAtomicMax(b, 8u, tid * 3u + 5u);
+            _ = bufferAtomicMin(b, 12u, tid + 17u);
+            if (tid < 8u) {
+                _ = bufferAtomicAnd(b, 16u, ~(1u << tid));
+            }
+            if (tid < 16u) {
+                _ = bufferAtomicOr(b, 20u, 1u << tid);
+            }
+            if (tid < 3u) {
+                _ = bufferAtomicXor(b, 24u, 1u << tid);
+            }
+            if (tid == 0u) {
+                let old1 = bufferAtomicExchange(b, 28u, 99u);
+                let old2 = bufferAtomicCompareExchange(b, 28u, 50u, 123u);
+                let old3 = bufferAtomicCompareExchange(b, 28u, 99u, 777u);
+                let loaded = bufferAtomicLoad(b, 28u);
+                bufferAtomicStore(b, 32u, old1);
+                bufferAtomicStore(b, 36u, old2);
+                bufferAtomicStore(b, 40u, old3);
+                bufferAtomicStore(b, 44u, loaded);
+            }
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetResourceTable(table);
+    pass.SetPipeline(pipeline);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    const std::array<uint32_t, 12> expected = {
+        2080u, 9360u, 194u, 17u, 0xFFFFFF00u, 0x0000FFFFu, 7u, 777u, 42u, 99u, 99u, 777u,
+    };
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), atomicBuf, 0, expected.size());
+}
+
+// Test buffer.Destroy() auto-hiding and BindGroup writable buffer auto-hiding / unhiding.
+TEST_P(HeterogeneousResourceTableTests, StorageBufferDestroyAndBindGroupAutoHiding) {
+    const std::array<uint32_t, 4> initA = {10u, 0u, 0u, 0u};
+    const std::array<uint32_t, 4> initB = {20u, 0u, 0u, 0u};
+    wgpu::Buffer bufA = utils::CreateBufferFromData(
+        device, initA.data(), sizeof(initA),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+    wgpu::Buffer bufB = utils::CreateBufferFromData(
+        device, initB.data(), sizeof(initB),
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+    wgpu::BufferDescriptor scratchDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = 16,
+    };
+    wgpu::Buffer scratchBuf = device.CreateBuffer(&scratchDesc);
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t) * 9,
+    };
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+
+    wgpu::ResourceTableDescriptor tableDesc{.size = 2};
+    wgpu::ResourceTable table = device.CreateResourceTable(&tableDesc);
+    wgpu::BindingResource rA{.buffer = bufA};
+    wgpu::BindingResource rB{.buffer = bufB};
+    EXPECT_EQ(wgpu::Status::Success, table.Update(0, &rA));
+    EXPECT_EQ(wgpu::Status::Success, table.Update(1, &rB));
+
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        enable chromium_experimental_resource_table;
+
+        @group(0) @binding(0) var<storage, read_write> rwTarget : array<u32, 4>;
+        @group(0) @binding(1) var<storage, read_write> outData : array<u32, 9>;
+        var<immediate> step : u32;
+
+        @compute @workgroup_size(1) fn main() {
+            let base = step * 3u;
+            outData[base + 0u] = u32(hasResource<storage_buffer<read>>(0u));
+            outData[base + 1u] = u32(hasResource<storage_buffer<read>>(1u));
+            if (step == 0u) {
+                // bufA is bound as rwTarget -> slot 0 auto-hidden; write 777 via BindGroup.
+                rwTarget[0] = 777u;
+                outData[base + 2u] = bufferLoad(getResource<storage_buffer<read>>(1u), 0u);  // 20
+            } else if (step == 1u) {
+                // scratchBuf is rwTarget -> slot 0 unhidden; read back 777 from ResourceTable!
+                outData[base + 2u] = bufferLoad(getResource<storage_buffer<read>>(0u), 0u);  // 777
+            } else {
+                // bufB destroyed -> slot 1 hidden; bufferLoad safely returns 0.
+                outData[base + 2u] = bufferLoad(getResource<storage_buffer<read>>(1u), 0u);  // 0
+            }
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+    wgpu::BindGroup bgWithBufA = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                      {{0, bufA}, {1, outBuf}});
+    wgpu::BindGroup bgWithScratch = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                         {{0, scratchBuf}, {1, outBuf}});
+
+    // Submit 1: step 0 (auto-hide bufA) + step 1 (unhide bufA in same compute pass!).
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(pipeline);
+
+        uint32_t step = 0u;
+        pass.SetBindGroup(0, bgWithBufA);
+        pass.SetImmediates(0, &step, sizeof(step));
+        pass.DispatchWorkgroups(1);
+
+        step = 1u;
+        pass.SetBindGroup(0, bgWithScratch);
+        pass.SetImmediates(0, &step, sizeof(step));
+        pass.DispatchWorkgroups(1);
+        pass.End();
+
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+    }
+
+    // Destroy bufB and run step 2.
+    bufB.Destroy();
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetResourceTable(table);
+        pass.SetPipeline(pipeline);
+
+        uint32_t step = 2u;
+        pass.SetBindGroup(0, bgWithScratch);
+        pass.SetImmediates(0, &step, sizeof(step));
+        pass.DispatchWorkgroups(1);
+        pass.End();
+
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+    }
+
+    const std::array<uint32_t, 9> expectedOut = {
+        0u, 1u, 20u,   // step 0: bufA auto-hidden by BindGroup, bufB visible -> 20
+        1u, 1u, 777u,  // step 1: bufA unhidden -> reads 777 written by step 0
+        1u, 0u, 0u,    // step 2: bufB destroyed -> hidden, reads 0
+    };
+    EXPECT_BUFFER_U32_RANGE_EQ(expectedOut.data(), outBuf, 0, expectedOut.size());
+}
+
+DAWN_INSTANTIATE_TEST(HeterogeneousResourceTableTests, MetalBackend());
+
+// Regression test for Metal BindGroupTracker::Apply() argument buffer slot assignment when
+// rebinding non-zero bind groups without dirtying @group(0) (including dynamic offsets).
+class ResourceTableBindGroupRebindTests : public DawnTest {};
+
+TEST_P(ResourceTableBindGroupRebindTests, RebindNonZeroGroupPreservesGroup0) {
+    wgpu::ComputePipelineDescriptor csDesc;
+    csDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> bufA : u32;
+        @group(1) @binding(0) var<storage, read> bufB : u32;
+        @group(2) @binding(0) var<storage, read_write> outBuf : u32;
+
+        @compute @workgroup_size(1) fn main() {
+            outBuf = bufA + bufB;
+        }
+    )");
+    wgpu::BindGroupLayout bgl0 = utils::MakeBindGroupLayout(
+        device, {{0, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::ReadOnlyStorage,
+                  /*hasDynamicOffset=*/true}});
+    wgpu::BindGroupLayout bgl1 = utils::MakeBindGroupLayout(
+        device, {{0, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::ReadOnlyStorage}});
+    wgpu::BindGroupLayout bgl2 = utils::MakeBindGroupLayout(
+        device, {{0, wgpu::ShaderStage::Compute, wgpu::BufferBindingType::Storage}});
+    csDesc.layout = utils::MakePipelineLayout(device, {bgl0, bgl1, bgl2});
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&csDesc);
+
+    std::vector<uint32_t> bufAData(128, 0u);
+    bufAData[0] = 1000u;
+    bufAData[64] = 2000u;  // 256-byte offset
+    wgpu::Buffer bufA =
+        utils::CreateBufferFromData(device, bufAData.data(), bufAData.size() * sizeof(uint32_t),
+                                    wgpu::BufferUsage::Storage);
+    wgpu::Buffer bufB1 =
+        utils::CreateBufferFromData(device, wgpu::BufferUsage::Storage, {uint32_t{1u}});
+    wgpu::Buffer bufB2 =
+        utils::CreateBufferFromData(device, wgpu::BufferUsage::Storage, {uint32_t{2u}});
+    wgpu::BufferDescriptor outDesc{
+        .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc,
+        .size = sizeof(uint32_t),
+    };
+    wgpu::Buffer out1 = device.CreateBuffer(&outDesc);
+    wgpu::Buffer out2 = device.CreateBuffer(&outDesc);
+
+    wgpu::BindGroup bg0 = utils::MakeBindGroup(device, bgl0, {{0, bufA, 0, sizeof(uint32_t)}});
+    wgpu::BindGroup bg1a = utils::MakeBindGroup(device, bgl1, {{0, bufB1}});
+    wgpu::BindGroup bg1b = utils::MakeBindGroup(device, bgl1, {{0, bufB2}});
+    wgpu::BindGroup bg2a = utils::MakeBindGroup(device, bgl2, {{0, out1}});
+    wgpu::BindGroup bg2b = utils::MakeBindGroup(device, bgl2, {{0, out2}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    uint32_t dynOffset = 256u;
+    pass.SetBindGroup(0, bg0, 1, &dynOffset);
+    pass.SetBindGroup(1, bg1a);
+    pass.SetBindGroup(2, bg2a);
+    pass.DispatchWorkgroups(1);
+
+    // Rebind ONLY @group(1) and @group(2); @group(0) (including its dynamic offset buffer slot)
+    // is NOT dirty and must NOT be clobbered.
+    pass.SetBindGroup(1, bg1b);
+    pass.SetBindGroup(2, bg2b);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER_U32_EQ(2001u, out1, 0);
+    EXPECT_BUFFER_U32_EQ(2002u, out2, 0);
+}
+
+DAWN_INSTANTIATE_TEST(ResourceTableBindGroupRebindTests,
+                      MetalBackend(),
+                      MetalBackend({"metal_use_argument_buffers"}));
+
 }  // anonymous namespace
 }  // namespace dawn

@@ -47,6 +47,7 @@
 #include "src/tint/lang/core/type/memory_view.h"
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/reference.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/struct.h"
 #include "src/tint/lang/core/type/swizzle_view.h"
 #include "src/tint/lang/core/type/vector.h"
@@ -1353,10 +1354,11 @@ class Impl {
                     return;
                 }
 
-                // If we've emitted a texture or a sampler to the let then we have
-                // `texture_and_sampler_let` enabled and we want to just strip the let and use the
-                // originating value.
-                if (init->Type()->IsAnyOf<core::type::Texture, core::type::Sampler>()) {
+                // If we've emitted a texture, sampler, or storage_buffer handle to the let,
+                // strip the let and use the originating value directly.
+                if (init->Type()
+                        ->IsAnyOf<core::type::Texture, core::type::Sampler,
+                                  core::type::StorageBuffer>()) {
                     scopes_.Set(l->name->symbol, init);
                     return;
                 }

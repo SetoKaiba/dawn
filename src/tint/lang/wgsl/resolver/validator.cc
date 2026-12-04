@@ -46,6 +46,7 @@
 #include "src/tint/lang/core/type/reference.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
 #include "src/tint/lang/core/type/sampler.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/string.h"
 #include "src/tint/lang/core/type/subgroup_matrix.h"
@@ -235,6 +236,10 @@ bool Validator::IsPlain(const core::type::Type* type) const {
 
 // https://gpuweb.github.io/gpuweb/wgsl.html#storable-types
 bool Validator::IsStorable(const core::type::Type* type) const {
+    if (auto* st = type->As<core::type::StorageTexture>();
+        st && st->TexelFormat() == core::TexelFormat::kUndefined) {
+        return false;
+    }
     return IsPlain(type) || type->IsAnyOf<core::type::BindingArray, core::type::Texture,
                                           core::type::Sampler, core::type::Buffer>();
 }
@@ -386,6 +391,27 @@ bool Validator::StorageTexture(const core::type::StorageTexture* t, const Source
     if (!IsValidStorageTextureDimension(t->Dim())) {
         AddError(source) << "cube dimensions for storage textures are not supported";
         return false;
+    }
+
+    if (t->TexelFormat() == core::TexelFormat::kUndefined) {
+        if (!enabled_extensions_.Contains(wgsl::Extension::kChromiumExperimentalResourceTable)) {
+            AddError(source) << "format-less storage texture requires the "
+                             << style::Code(wgsl::ToString(
+                                    wgsl::Extension::kChromiumExperimentalResourceTable))
+                             << " extension";
+            return false;
+        }
+        if (!t->Type() ||
+            !t->Type()->IsAnyOf<core::type::F32, core::type::I32, core::type::U32>()) {
+            AddError(source) << "format-less storage texture type must be f32, i32 or u32";
+            return false;
+        }
+        if (t->Access() != core::Access::kWrite && t->Access() != core::Access::kReadWrite) {
+            AddError(source) << "format-less storage texture access mode must be "
+                             << style::Enum("write") << " or " << style::Enum("read_write");
+            return false;
+        }
+        return true;
     }
 
     if (!IsValidStorageTextureTexelFormat(t->TexelFormat())) {
@@ -550,6 +576,24 @@ bool Validator::TexelBuffer(const core::type::TexelBuffer* t, const Source& sour
 
     if (t->Access() != core::Access::kRead && t->Access() != core::Access::kReadWrite) {
         AddError(source) << "texel_buffer access must be read or read_write";
+        return false;
+    }
+
+    return true;
+}
+
+bool Validator::StorageBuffer(const core::type::StorageBuffer* t, const Source& source) const {
+    if (!enabled_extensions_.Contains(wgsl::Extension::kChromiumExperimentalResourceTable)) {
+        AddError(source) << style::Type("storage_buffer") << " requires the "
+                         << style::Code(wgsl::ToString(
+                                wgsl::Extension::kChromiumExperimentalResourceTable))
+                         << " extension";
+        return false;
+    }
+
+    if (t->Access() != core::Access::kRead && t->Access() != core::Access::kReadWrite) {
+        AddError(source) << "storage_buffer access mode must be " << style::Enum("read") << " or "
+                         << style::Enum("read_write");
         return false;
     }
 
@@ -771,6 +815,11 @@ bool Validator::Let(const sem::Variable* v) const {
         assignment_allowed = true;
     }
 
+    if (enabled_extensions_.Contains(wgsl::Extension::kChromiumExperimentalResourceTable) &&
+        storage_ty->Is<core::type::StorageBuffer>()) {
+        assignment_allowed = true;
+    }
+
     if (!assignment_allowed) {
         AddError(decl->source) << sem_.TypeNameOf(storage_ty) << " cannot be used as the type of a "
                                << style::Keyword("let");
@@ -842,13 +891,16 @@ bool Validator::Parameter(const sem::Variable* var) const {
 
     auto* ba = var->Type()->As<core::type::BindingArray>();
     bool is_runtime_binding_array = ba && ba->Count()->Is<core::type::RuntimeArrayCount>();
+    auto* st = var->Type()->As<core::type::StorageTexture>();
+    bool is_formatless_storage_texture = st && st->TexelFormat() == core::TexelFormat::kUndefined;
+    bool is_storage_buffer = var->Type()->Is<core::type::StorageBuffer>();
 
     if (IsPlain(var->Type())) {
         if (!var->Type()->IsConstructible()) {
             AddError(decl->type->source) << "type of function parameter must be constructible";
             return false;
         }
-    } else if (is_runtime_binding_array ||
+    } else if (is_runtime_binding_array || is_formatless_storage_texture || is_storage_buffer ||
                (!var->Type()->Is<core::type::Pointer>() && !var->Type()->IsHandle())) {
         AddError(decl->source) << "type of function parameter cannot be "
                                << sem_.TypeNameOf(var->Type());

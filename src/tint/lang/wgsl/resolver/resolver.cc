@@ -52,6 +52,7 @@
 #include "src/tint/lang/core/type/reference.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
 #include "src/tint/lang/core/type/sampler.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/string.h"
 #include "src/tint/lang/core/type/swizzle_view.h"
@@ -2761,6 +2762,8 @@ const core::type::Type* Resolver::BuiltinType(core::BuiltinType builtin_ty,
             return StorageTexture(ident, core::type::TextureDimension::k3d);
         case core::BuiltinType::kTexelBuffer:
             return TexelBuffer(ident);
+        case core::BuiltinType::kStorageBuffer:
+            return StorageBuffer(ident);
         case core::BuiltinType::kInputAttachment:
             return InputAttachment(ident);
         case core::BuiltinType::kAtomicCompareExchangeResultI32:
@@ -3041,13 +3044,27 @@ const core::type::StorageTexture* Resolver::StorageTexture(const ast::Identifier
     auto* tmpl_ident = TemplatedIdentifier(ident, 2);
     TINT_RET_IF(DAWN_UNLIKELY(!tmpl_ident));
 
-    auto format = sem_.GetTexelFormat(tmpl_ident->arguments[0]);
-    TINT_RET_IF(DAWN_UNLIKELY(format == core::TexelFormat::kUndefined));
+    const core::type::StorageTexture* tex = nullptr;
+    if (auto* arg0 = sem_.Get(tmpl_ident->arguments[0]);
+        arg0 && arg0->Is<sem::TypeExpression>() &&
+        enabled_extensions_.Contains(wgsl::Extension::kChromiumExperimentalResourceTable)) {
+        auto* subtype = sem_.GetType(tmpl_ident->arguments[0]);
+        TINT_RET_IF(DAWN_UNLIKELY(!subtype));
 
-    auto access = sem_.GetAccess(tmpl_ident->arguments[1]);
-    TINT_RET_IF(DAWN_UNLIKELY(access == core::Access::kUndefined));
+        auto access = sem_.GetAccess(tmpl_ident->arguments[1]);
+        TINT_RET_IF(DAWN_UNLIKELY(access == core::Access::kUndefined));
 
-    auto* tex = b.Types().storage_texture(dim, format, access);
+        tex = b.Types().storage_texture(dim, access, subtype);
+    } else {
+        auto format = sem_.GetTexelFormat(tmpl_ident->arguments[0]);
+        TINT_RET_IF(DAWN_UNLIKELY(format == core::TexelFormat::kUndefined));
+
+        auto access = sem_.GetAccess(tmpl_ident->arguments[1]);
+        TINT_RET_IF(DAWN_UNLIKELY(access == core::Access::kUndefined));
+
+        tex = b.Types().storage_texture(dim, format, access);
+    }
+
     TINT_RET_IF(!validator_.StorageTexture(tex, ident->source));
 
     return tex;
@@ -3130,6 +3147,19 @@ const core::type::TexelBuffer* Resolver::TexelBuffer(const ast::Identifier* iden
 
     auto* out = b.Types().texel_buffer(format, access);
     TINT_RET_IF(DAWN_UNLIKELY(!validator_.TexelBuffer(out, ident->source)));
+
+    return out;
+}
+
+const core::type::StorageBuffer* Resolver::StorageBuffer(const ast::Identifier* ident) {
+    auto* tmpl_ident = TemplatedIdentifier(ident, 1);
+    TINT_RET_IF(DAWN_UNLIKELY(!tmpl_ident));
+
+    auto access = sem_.GetAccess(tmpl_ident->arguments[0]);
+    TINT_RET_IF(DAWN_UNLIKELY(access == core::Access::kUndefined));
+
+    auto* out = b.Types().storage_buffer(access);
+    TINT_RET_IF(DAWN_UNLIKELY(!validator_.StorageBuffer(out, ident->source)));
 
     return out;
 }

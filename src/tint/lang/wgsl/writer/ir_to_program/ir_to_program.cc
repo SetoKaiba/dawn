@@ -78,6 +78,7 @@
 #include "src/tint/lang/core/type/depth_texture.h"
 #include "src/tint/lang/core/type/input_attachment.h"
 #include "src/tint/lang/core/type/multisampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/reference.h"
 #include "src/tint/lang/core/type/sampler.h"
@@ -1091,7 +1092,15 @@ class State {
                 return b.ty.sampled_texture(t->Dim(), el);
             },
             [&](const core::type::StorageTexture* t) {
+                if (t->TexelFormat() == core::TexelFormat::kUndefined) {
+                    Enable(wgsl::Extension::kChromiumExperimentalResourceTable);
+                    return b.ty.storage_texture(t->Dim(), Type(t->Type()), t->Access());
+                }
                 return b.ty.storage_texture(t->Dim(), t->TexelFormat(), t->Access());
+            },
+            [&](const core::type::StorageBuffer* sb) {
+                Enable(wgsl::Extension::kChromiumExperimentalResourceTable);
+                return b.ty.storage_buffer(sb->Access());
             },
             [&](const core::type::Sampler* s) { return b.ty.sampler(s->Kind()); },
             [&](const core::type::Pointer* p) {

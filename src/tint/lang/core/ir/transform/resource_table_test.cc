@@ -27,11 +27,13 @@
 
 #include "src/tint/lang/core/ir/transform/resource_table.h"
 
+#include "gmock/gmock.h"
 #include "src/tint/lang/core/enums.h"
 #include "src/tint/lang/core/ir/transform/helper_test.h"
 #include "src/tint/lang/core/type/resource_table.h"
 #include "src/tint/lang/core/type/resource_type.h"
 #include "src/tint/lang/core/type/sampled_texture.h"  // IWYU pragma: export
+#include "src/tint/lang/core/type/storage_buffer.h"   // IWYU pragma: export
 #include "src/tint/lang/core/type/storage_texture.h"  // IWYU pragma: export
 
 using namespace tint::core::fluent_types;     // NOLINT
@@ -1887,6 +1889,280 @@ $B1: {  # root
         },
         &helper);
     EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_ResourceTableTest, HasResource_StorageTexture_Write) {
+    auto* texture_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite, ty.f32());
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        b.Let("t", b.CallExplicit(ty.bool_(), core::BuiltinFn::kHasResource,
+                                  Vector<TemplateParameter, 1>{texture_ty}, 2_u));
+        b.Return(func);
+    });
+
+    auto* src = R"(
+%foo = func():void {
+  $B1: {
+    %2:bool = hasResource<texture_storage_2d<f32, write>> 2u
+    %t:bool = let %2
+    ret
+  }
+}
+)";
+
+    auto* expect = R"(
+tint_resource_table_metadata_struct = struct @align(4) {
+  array_length:u32 @offset(0)
+  bindings:array<u32> @offset(4)
+}
+
+$B1: {  # root
+  %1:ptr<handle, resource_table<texture_storage_2d<f32, write>>, read> = var undef @binding_point(0, 1)
+  %2:ptr<handle, resource_table<texture_storage_2d<f32, read_write>>, read> = var undef @binding_point(0, 1)
+  %tint_resource_table_metadata:ptr<storage, tint_resource_table_metadata_struct, read> = var undef @binding_point(1, 2)
+}
+
+%foo = func():void {
+  $B2: {
+    %tint_storage_metadata_length:ptr<storage, u32, read> = access %tint_resource_table_metadata, 0u
+    %6:u32 = load %tint_storage_metadata_length
+    %7:bool = lt 2u, %6
+    %8:bool = if %7 [t: $B3, f: $B4] {  # if_1
+      $B3: {  # true
+        %9:ptr<storage, u32, read> = access %tint_resource_table_metadata, 1u, 2u
+        %10:u32 = load %9
+        %11:vec2<u32> = construct %10
+        %12:vec2<bool> = eq %11, vec2<u32>(46u, 58u)
+        %13:bool = any %12
+        exit_if %13  # if_1
+      }
+      $B4: {  # false
+        exit_if false  # if_1
+      }
+    }
+    %t:bool = let %8
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTextureStorage2d_f32_write,
+                    ResourceType::kTextureStorage2d_f32_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_ResourceTableTest, HasResource_StorageTexture_ReadWrite) {
+    auto* texture_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite, ty.u32());
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        b.Let("t", b.CallExplicit(ty.bool_(), core::BuiltinFn::kHasResource,
+                                  Vector<TemplateParameter, 1>{texture_ty}, 1_u));
+        b.Return(func);
+    });
+
+    auto* src = R"(
+%foo = func():void {
+  $B1: {
+    %2:bool = hasResource<texture_storage_2d<u32, read_write>> 1u
+    %t:bool = let %2
+    ret
+  }
+}
+)";
+
+    auto* expect = R"(
+tint_resource_table_metadata_struct = struct @align(4) {
+  array_length:u32 @offset(0)
+  bindings:array<u32> @offset(4)
+}
+
+$B1: {  # root
+  %1:ptr<handle, resource_table<texture_storage_2d<u32, read_write>>, read> = var undef @binding_point(0, 1)
+  %tint_resource_table_metadata:ptr<storage, tint_resource_table_metadata_struct, read> = var undef @binding_point(1, 2)
+}
+
+%foo = func():void {
+  $B2: {
+    %tint_storage_metadata_length:ptr<storage, u32, read> = access %tint_resource_table_metadata, 0u
+    %5:u32 = load %tint_storage_metadata_length
+    %6:bool = lt 1u, %5
+    %7:bool = if %6 [t: $B3, f: $B4] {  # if_1
+      $B3: {  # true
+        %8:ptr<storage, u32, read> = access %tint_resource_table_metadata, 1u, 1u
+        %9:u32 = load %8
+        %10:bool = eq %9, 60u
+        exit_if %10  # if_1
+      }
+      $B4: {  # false
+        exit_if false  # if_1
+      }
+    }
+    %t:bool = let %7
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTextureStorage2d_u32_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_ResourceTableTest, GetResource_StorageTexture_StoreAndLoad) {
+    auto* tex_w_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite, ty.f32());
+    auto* tex_rw_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite, ty.i32());
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* tw = b.CallExplicit(tex_w_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{tex_w_ty}, 0_u);
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, tw, b.Zero<vec2<i32>>(),
+               b.Splat<vec4<f32>>(1_f));
+        auto* trw = b.CallExplicit(tex_rw_ty, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{tex_rw_ty}, 1_u);
+        auto* loaded =
+            b.Call(ty.vec4i(), core::BuiltinFn::kTextureLoad, trw, b.Zero<vec2<i32>>());
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, trw, b.Zero<vec2<i32>>(), loaded);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTextureStorage2d_f32_write,
+                    ResourceType::kTextureStorage2d_f32_read_write,
+                    ResourceType::kTextureStorage2d_i32_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+
+    EXPECT_THAT(str(), testing::HasSubstr("vec2<u32>(46u, 58u)"));
+    EXPECT_THAT(str(), testing::HasSubstr(", 59u"));
+    EXPECT_THAT(str(), testing::HasSubstr("textureStore"));
+    EXPECT_THAT(str(), testing::HasSubstr("textureLoad"));
+}
+
+TEST_F(IR_ResourceTableTest, GetResource_StorageBuffer_Read_HoistedAndConvertsFrom) {
+    auto* sb_ro = ty.storage_buffer(core::Access::kRead);
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* buf = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{sb_ro}, 3_u);
+        auto* len = b.Call(ty.u32(), core::BuiltinFn::kBufferLength, buf);
+        auto* a = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, buf, 0_u);
+        auto* b4 = b.Call(ty.vec4u(), core::BuiltinFn::kBufferLoad4, buf, 16_u);
+        b.Let("out_len", len);
+        b.Let("out_a", a);
+        b.Let("out_b4", b4);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+
+    std::string result = str();
+    // ConvertsFrom: storage_buffer<read> accepts both 67u (read) and 68u (read_write).
+    EXPECT_THAT(result, testing::HasSubstr("vec2<u32>(67u, 68u)"));
+    // Hoisted ONCE per getResource handle: only one item_idx and one buffer_byte_len!
+    size_t first_item_idx = result.find("%item_idx:u32");
+    ASSERT_NE(first_item_idx, std::string::npos) << result;
+    EXPECT_EQ(result.find("%item_idx:u32", first_item_idx + 1), std::string::npos) << result;
+    size_t first_byte_len = result.find("%buffer_byte_len:u32");
+    ASSERT_NE(first_byte_len, std::string::npos) << result;
+    EXPECT_EQ(result.find("%buffer_byte_len:u32", first_byte_len + 1), std::string::npos) << result;
+    // Overflow-safe bounds checks for width 4 and width 16.
+    EXPECT_THAT(result, testing::HasSubstr("gte %buffer_byte_len, 4u"));
+    EXPECT_THAT(result, testing::HasSubstr("sub %buffer_byte_len, 4u"));
+    EXPECT_THAT(result, testing::HasSubstr("gte %buffer_byte_len, 16u"));
+    EXPECT_THAT(result, testing::HasSubstr("sub %buffer_byte_len, 16u"));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad4 "));
+}
+
+TEST_F(IR_ResourceTableTest, GetResource_StorageBuffer_ReadWrite_StoreAndAtomics) {
+    auto* sb_rw = ty.storage_buffer(core::Access::kReadWrite);
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* buf = b.CallExplicit(sb_rw, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{sb_rw}, 2_u);
+        b.Call(ty.void_(), core::BuiltinFn::kBufferStore2, buf, 4_u, b.Splat<vec2<u32>>(7_u));
+        auto* old_add = b.Call(ty.u32(), core::BuiltinFn::kBufferAtomicAdd, buf, 0_u, 1_u);
+        auto* old_cas =
+            b.Call(ty.u32(), core::BuiltinFn::kBufferAtomicCompareExchange, buf, 0_u, old_add, 9_u);
+        b.Let("old_cas", old_cas);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+
+    std::string result = str();
+    // Exact match: storage_buffer<read_write> matches ONLY 68u.
+    EXPECT_THAT(result, testing::HasSubstr(", 68u"));
+    EXPECT_THAT(result, testing::Not(testing::HasSubstr("vec2<u32>(67u, 68u)")));
+    EXPECT_THAT(result, testing::HasSubstr("bufferStore2 "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferAtomicAdd "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferAtomicCompareExchange "));
 }
 
 }  // namespace

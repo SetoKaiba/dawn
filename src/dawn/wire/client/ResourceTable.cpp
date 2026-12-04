@@ -65,7 +65,9 @@ ResourceTable::ResourceTable(const ObjectBaseParams& params,
 
     uint32_t sizeLimit = 0;
     if (limitsAndFeatures.HasFeature(
-            wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable)) {
+            wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable) ||
+        limitsAndFeatures.HasFeature(
+            wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable)) {
         sizeLimit = kMaxResourceTableSize;
     }
 

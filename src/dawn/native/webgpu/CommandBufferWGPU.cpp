@@ -194,6 +194,16 @@ void EncodeComputePass(const DawnProcTable& wgpu,
                 break;
             }
 
+            case Command::SetResourceTableUsage: {
+                commands.NextCommand<SetResourceTableUsageCmd>();
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                commands.NextCommand<SetResourceTableBufferUsageCmd>();
+                break;
+            }
+
             default: {
                 DAWN_UNREACHABLE();
                 break;
@@ -1134,6 +1144,14 @@ ResultOrError<WGPUCommandBuffer> CommandBuffer::Encode() {
                 wgpu.commandEncoderWriteBuffer(innerEncoder,
                                                ToBackend(cmd->buffer)->GetInnerHandle(),
                                                cmd->offset, data.data(), data.size());
+                break;
+            }
+            case Command::SetResourceTableUsage: {
+                mCommands.NextCommand<SetResourceTableUsageCmd>();
+                break;
+            }
+            case Command::SetResourceTableBufferUsage: {
+                mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
                 break;
             }
             default:

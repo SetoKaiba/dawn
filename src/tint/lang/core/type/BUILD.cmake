@@ -108,6 +108,8 @@ tint_add_target(tint_lang_core_type lib
   lang/core/type/sampler_kind.h
   lang/core/type/scalar.cc
   lang/core/type/scalar.h
+  lang/core/type/storage_buffer.cc
+  lang/core/type/storage_buffer.h
   lang/core/type/storage_texture.cc
   lang/core/type/storage_texture.h
   lang/core/type/string.cc
@@ -190,6 +192,7 @@ tint_add_target(tint_lang_core_type_test test
   lang/core/type/reference_test.cc
   lang/core/type/sampled_texture_test.cc
   lang/core/type/sampler_test.cc
+  lang/core/type/storage_buffer_test.cc
   lang/core/type/storage_texture_test.cc
   lang/core/type/string_test.cc
   lang/core/type/struct_test.cc

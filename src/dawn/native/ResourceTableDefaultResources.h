@@ -33,6 +33,7 @@
 
 #include "src/dawn/common/Ref.h"
 #include "src/dawn/common/ityp_vector.h"
+#include "src/dawn/native/Buffer.h"
 #include "src/dawn/native/IntegerTypes.h"
 #include "src/dawn/native/Sampler.h"
 #include "src/utils/non_movable.h"
@@ -49,7 +50,7 @@ class ResourceTableDefaultResources : public NonMovable {
   public:
     static ResultOrError<std::unique_ptr<ResourceTableDefaultResources>> Create(DeviceBase* device);
 
-    using Resource = std::variant<Ref<TextureViewBase>, Ref<SamplerBase>>;
+    using Resource = std::variant<Ref<TextureViewBase>, Ref<SamplerBase>, Ref<BufferBase>>;
 
     // Returns the order in which we will put the default bindings at the end of the resource table.
     static ityp::span<ResourceTableSlot, const tint::ResourceType> GetOrder();

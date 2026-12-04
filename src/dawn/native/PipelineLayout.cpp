@@ -81,10 +81,13 @@ ResultOrValError<UnpackedPtr<PipelineLayoutDescriptor>> ValidatePipelineLayoutDe
     // Validation for the resource table, if any.
     bool usesResourceTable = false;
     if (auto* rt = unpacked.Get<PipelineLayoutResourceTable>()) {
-        DAWN_INVALID_IF(rt->usesResourceTable &&
-                            !device->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable),
-                        "Resource table used without the %s feature enabled.",
-                        wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable);
+        DAWN_INVALID_IF(
+            rt->usesResourceTable &&
+                !device->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable) &&
+                !device->HasFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable),
+            "Resource table used without the %s or %s feature enabled.",
+            wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable,
+            wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
         usesResourceTable = rt->usesResourceTable;
 
         // Add to the limits the storage buffer that will be used for the availability data of the

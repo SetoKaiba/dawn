@@ -27,6 +27,7 @@
 
 #include "src/dawn/native/PassResourceUsage.h"
 
+#include "src/dawn/native/Buffer.h"
 #include "src/dawn/native/Texture.h"
 
 namespace dawn::native {
@@ -48,6 +49,16 @@ absl::flat_hash_set<TextureBase*> GatherWritableTextures(const SyncScopeResource
         });
         if (isWritable) {
             writables.insert(texture);
+        }
+    }
+    return writables;
+}
+
+absl::flat_hash_set<BufferBase*> GatherWritableBuffers(const SyncScopeResourceUsage& scope) {
+    absl::flat_hash_set<BufferBase*> writables;
+    for (size_t i = 0; i < scope.buffers.size(); ++i) {
+        if (!IsSubset(scope.bufferSyncInfos[i].usage, kReadOnlyBufferUsages)) {
+            writables.insert(scope.buffers[i]);
         }
     }
     return writables;
