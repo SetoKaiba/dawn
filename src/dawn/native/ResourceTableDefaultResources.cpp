@@ -27,7 +27,10 @@
 
 #include "src/dawn/native/ResourceTableDefaultResources.h"
 
+#include <algorithm>
+
 #include "src/dawn/common/ityp_array.h"
+#include "src/dawn/native/Buffer.h"
 #include "src/dawn/native/Device.h"
 #include "src/dawn/native/ResourceTable.h"
 #include "src/dawn/native/Texture.h"
@@ -36,7 +39,7 @@
 namespace dawn::native {
 
 namespace {
-constexpr auto kDefaults = ityp::array<ResourceTableSlot, tint::ResourceType, 35>{
+constexpr auto kDefaults = ityp::array<ResourceTableSlot, tint::ResourceType, 61>{
     tint::ResourceType::kTexture1d_f32_filterable,
     tint::ResourceType::kTexture2d_f32_filterable,
     tint::ResourceType::kTexture2dArray_f32_filterable,
@@ -74,10 +77,41 @@ constexpr auto kDefaults = ityp::array<ResourceTableSlot, tint::ResourceType, 35
     tint::ResourceType::kTextureDepthCubeArray,
     tint::ResourceType::kTextureDepthMultisampled2d,
 
+    tint::ResourceType::kTextureStorage1d_f32_write,
+    tint::ResourceType::kTextureStorage2d_f32_write,
+    tint::ResourceType::kTextureStorage2dArray_f32_write,
+    tint::ResourceType::kTextureStorage3d_f32_write,
+    tint::ResourceType::kTextureStorage1d_f32_read_write,
+    tint::ResourceType::kTextureStorage2d_f32_read_write,
+    tint::ResourceType::kTextureStorage2dArray_f32_read_write,
+    tint::ResourceType::kTextureStorage3d_f32_read_write,
+
+    tint::ResourceType::kTextureStorage1d_u32_write,
+    tint::ResourceType::kTextureStorage2d_u32_write,
+    tint::ResourceType::kTextureStorage2dArray_u32_write,
+    tint::ResourceType::kTextureStorage3d_u32_write,
+    tint::ResourceType::kTextureStorage1d_u32_read_write,
+    tint::ResourceType::kTextureStorage2d_u32_read_write,
+    tint::ResourceType::kTextureStorage2dArray_u32_read_write,
+    tint::ResourceType::kTextureStorage3d_u32_read_write,
+
+    tint::ResourceType::kTextureStorage1d_i32_write,
+    tint::ResourceType::kTextureStorage2d_i32_write,
+    tint::ResourceType::kTextureStorage2dArray_i32_write,
+    tint::ResourceType::kTextureStorage3d_i32_write,
+    tint::ResourceType::kTextureStorage1d_i32_read_write,
+    tint::ResourceType::kTextureStorage2d_i32_read_write,
+    tint::ResourceType::kTextureStorage2dArray_i32_read_write,
+    tint::ResourceType::kTextureStorage3d_i32_read_write,
+
     // If more samplers are added, update kNumDefaultSamplers.
     tint::ResourceType::kSampler_filtering,
     tint::ResourceType::kSampler_non_filtering,
     tint::ResourceType::kSampler_comparison,
+
+    // Storage buffer defaults (read and read_write).
+    tint::ResourceType::kStorageBuffer_read,
+    tint::ResourceType::kStorageBuffer_read_write,
 };
 constexpr auto kNumDefaultSamplers = ResourceTableSlot{3u};
 
@@ -113,8 +147,38 @@ constexpr auto kNumDefaultSamplers = ResourceTableSlot{3u};
         case tint::ResourceType::kTexture3d_f32_unfilterable:
             return resourceTypeId == tint::ResourceType::kTexture3d_f32_filterable;
 
+        case tint::ResourceType::kTextureStorage1d_f32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage1d_f32_read_write;
+        case tint::ResourceType::kTextureStorage2d_f32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage2d_f32_read_write;
+        case tint::ResourceType::kTextureStorage2dArray_f32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage2dArray_f32_read_write;
+        case tint::ResourceType::kTextureStorage3d_f32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage3d_f32_read_write;
+
+        case tint::ResourceType::kTextureStorage1d_u32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage1d_u32_read_write;
+        case tint::ResourceType::kTextureStorage2d_u32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage2d_u32_read_write;
+        case tint::ResourceType::kTextureStorage2dArray_u32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage2dArray_u32_read_write;
+        case tint::ResourceType::kTextureStorage3d_u32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage3d_u32_read_write;
+
+        case tint::ResourceType::kTextureStorage1d_i32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage1d_i32_read_write;
+        case tint::ResourceType::kTextureStorage2d_i32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage2d_i32_read_write;
+        case tint::ResourceType::kTextureStorage2dArray_i32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage2dArray_i32_read_write;
+        case tint::ResourceType::kTextureStorage3d_i32_write:
+            return resourceTypeId == tint::ResourceType::kTextureStorage3d_i32_read_write;
+
         case tint::ResourceType::kSampler_filtering:
             return resourceTypeId == tint::ResourceType::kSampler_non_filtering;
+
+        case tint::ResourceType::kStorageBuffer_read:
+            return resourceTypeId == tint::ResourceType::kStorageBuffer_read_write;
 
         default:
             return false;
@@ -304,6 +368,51 @@ MaybeError ResourceTableDefaultResources::Initialize(DeviceBase* device) {
         DAWN_TRY(AddDefaultTextureView(t.Get()));
     }
 
+    // Create the storage texture default views (write and read_write).
+    // R32Float, R32Uint, and R32Sint universally support read_write storage usage in WebGPU,
+    // which is compatible with both write and read_write storage texture default slots.
+    for (auto format :
+         {wgpu::TextureFormat::R32Float, wgpu::TextureFormat::R32Uint,
+          wgpu::TextureFormat::R32Sint}) {
+        TextureDescriptor tDesc{
+            .label = "default StorageTexture resource",
+            .usage = wgpu::TextureUsage::StorageBinding,
+            .size = {1},
+            .format = format,
+        };
+
+        tDesc.size = {1};
+        tDesc.dimension = wgpu::TextureDimension::e1D;
+        Ref<TextureBase> t1D;
+        DAWN_TRY_ASSIGN(t1D, device->CreateTexture(&tDesc));
+
+        tDesc.size = {1, 1, 1};
+        tDesc.dimension = wgpu::TextureDimension::e2D;
+        Ref<TextureBase> t2D;
+        DAWN_TRY_ASSIGN(t2D, device->CreateTexture(&tDesc));
+
+        tDesc.size = {1, 1, 1};
+        tDesc.dimension = wgpu::TextureDimension::e3D;
+        Ref<TextureBase> t3D;
+        DAWN_TRY_ASSIGN(t3D, device->CreateTexture(&tDesc));
+
+        // Add twice: first for the write-only default slots, then for the read_write default slots.
+        for (uint32_t i = 0; i < 2; i++) {
+            DAWN_TRY(AddDefaultTextureView(t1D.Get()));
+
+            TextureViewDescriptor vDesc{
+                .label = "default StorageTexture resource",
+            };
+            vDesc.arrayLayerCount = 1;
+            vDesc.dimension = wgpu::TextureViewDimension::e2D;
+            DAWN_TRY(AddDefaultTextureView(t2D.Get(), &vDesc));
+            vDesc.dimension = wgpu::TextureViewDimension::e2DArray;
+            DAWN_TRY(AddDefaultTextureView(t2D.Get(), &vDesc));
+
+            DAWN_TRY(AddDefaultTextureView(t3D.Get()));
+        }
+    }
+
     // Create the samplers.
     {
         // Filtering and non-filtering both use a non-filtering sampler
@@ -331,6 +440,38 @@ MaybeError ResourceTableDefaultResources::Initialize(DeviceBase* device) {
             DAWN_TRY_ASSIGN(s, device->CreateSampler(&sDesc));
             AddDefaultSampler(s);
         }
+    }
+
+    // Create the default storage buffers (64-byte zero-initialized, separate read vs read_write
+    // backing buffers so invalid read_write writes can never pollute the read-only default).
+    {
+        auto CreateZeroStorageBuffer = [&](const char* label) -> ResultOrError<Ref<BufferBase>> {
+            BufferDescriptor bDesc{
+                .label = label,
+                .usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst,
+                .size = 64,
+                .mappedAtCreation = true,
+            };
+            Ref<BufferBase> buf;
+            DAWN_TRY_ASSIGN(buf, device->CreateBuffer(&bDesc));
+            Span<uint8_t> mapped = buf->GetMappedRangeSpan<uint8_t>();
+            std::ranges::fill(mapped, uint8_t{0});
+            DAWN_TRY(buf->Unmap());
+            return buf;
+        };
+
+        Ref<BufferBase> readBuf;
+        DAWN_TRY_ASSIGN(readBuf, CreateZeroStorageBuffer("default StorageBuffer read resource"));
+        DAWN_ASSERT(GetOrder()[mDefaultResources.size()] ==
+                    tint::ResourceType::kStorageBuffer_read);
+        mDefaultResources.push_back(std::move(readBuf));
+
+        Ref<BufferBase> rwBuf;
+        DAWN_TRY_ASSIGN(rwBuf,
+                        CreateZeroStorageBuffer("default StorageBuffer read_write resource"));
+        DAWN_ASSERT(GetOrder()[mDefaultResources.size()] ==
+                    tint::ResourceType::kStorageBuffer_read_write);
+        mDefaultResources.push_back(std::move(rwBuf));
     }
 
     return {};

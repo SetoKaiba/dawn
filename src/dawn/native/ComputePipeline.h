@@ -65,6 +65,7 @@ class ComputePipelineBase : public PipelineBase,
     Extent3D GetWorkgroupSize() const;
     bool UsesLinearIndexing() const;
     bool UsesGlobalInvocationIndex() const;
+    bool UsesResourceTableTextures() const;
 
   protected:
     void DestroyImpl(DestroyReason reason) override;
@@ -80,6 +81,7 @@ class ComputePipelineBase : public PipelineBase,
     Extent3D mWorkgroupSize = {1, 1, 1};
     bool mUsesLinearIndex = false;
     bool mUsesGlobalInvocationIndex = false;
+    bool mUsesResourceTableTextures = false;
 };
 
 }  // namespace dawn::native

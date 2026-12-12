@@ -67,6 +67,7 @@ class Matrix;
 class Pointer;
 class Reference;
 class SampledTexture;
+class StorageBuffer;
 class StorageTexture;
 class U8;
 class U16;
@@ -332,6 +333,18 @@ class Manager final {
     const core::type::StorageTexture* storage_texture(TextureDimension dim,
                                                       core::TexelFormat format,
                                                       core::Access access);
+
+    /// @param dim the dimensionality of the texture
+    /// @param access the access control type of the texture
+    /// @param subtype the storage subtype of the format-less storage texture
+    /// @returns a format-less storage texture type with the provided params
+    const core::type::StorageTexture* storage_texture(TextureDimension dim,
+                                                      core::Access access,
+                                                      const core::type::Type* subtype);
+
+    /// @param access the access control type of the storage buffer
+    /// @returns a storage buffer handle type with the provided access
+    const core::type::StorageBuffer* storage_buffer(core::Access access);
 
     /// @param format the texel format of the texel buffer
     /// @param access the access control type of the texel buffer

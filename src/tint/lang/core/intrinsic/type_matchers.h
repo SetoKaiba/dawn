@@ -52,6 +52,7 @@
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/reference.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/string.h"
 #include "src/tint/lang/core/type/texture_dimension.h"
@@ -671,7 +672,7 @@ inline bool MatchTextureStorage(intrinsic::MatchState&,
         return true;
     }
     if (auto* v = ty->As<type::StorageTexture>()) {
-        if (v->Dim() == dim) {
+        if (v->Dim() == dim && v->TexelFormat() != core::TexelFormat::kUndefined) {
             F = intrinsic::Number(static_cast<uint32_t>(v->TexelFormat()));
             A = intrinsic::Number(static_cast<uint32_t>(v->Access()));
             return true;
@@ -699,6 +700,46 @@ DECLARE_STORAGE_TEXTURE(2D, type::TextureDimension::k2d)
 DECLARE_STORAGE_TEXTURE(2DArray, type::TextureDimension::k2dArray)
 DECLARE_STORAGE_TEXTURE(3D, type::TextureDimension::k3d)
 #undef DECLARE_STORAGE_TEXTURE
+
+inline bool MatchTextureStorageFormatless(intrinsic::MatchState&,
+                                          const type::Type* ty,
+                                          type::TextureDimension dim,
+                                          const type::Type*& T,
+                                          intrinsic::Number& A) {
+    if (ty->Is<intrinsic::Any>()) {
+        T = ty;
+        A = intrinsic::Number::any;
+        return true;
+    }
+    if (auto* v = ty->As<type::StorageTexture>()) {
+        if (v->Dim() == dim && v->TexelFormat() == core::TexelFormat::kUndefined) {
+            T = v->Type();
+            A = intrinsic::Number(static_cast<uint32_t>(v->Access()));
+            return true;
+        }
+    }
+    return false;
+}
+
+#define DECLARE_FORMATLESS_STORAGE_TEXTURE(suffix, dim)                                      \
+    inline bool MatchTextureStorage##suffix##Formatless(intrinsic::MatchState& state,        \
+                                                        const type::Type* ty,                \
+                                                        const type::Type*& T,                \
+                                                        intrinsic::Number& A) {              \
+        return MatchTextureStorageFormatless(state, ty, dim, T, A);                          \
+    }                                                                                        \
+    inline const type::StorageTexture* BuildTextureStorage##suffix##Formatless(              \
+        intrinsic::MatchState& state, const type::Type*, const type::Type* T,                \
+        intrinsic::Number A) {                                                               \
+        auto access = static_cast<Access>(A.Value());                                        \
+        return state.types.storage_texture(dim, access, T);                                  \
+    }
+
+DECLARE_FORMATLESS_STORAGE_TEXTURE(1D, type::TextureDimension::k1d)
+DECLARE_FORMATLESS_STORAGE_TEXTURE(2D, type::TextureDimension::k2d)
+DECLARE_FORMATLESS_STORAGE_TEXTURE(2DArray, type::TextureDimension::k2dArray)
+DECLARE_FORMATLESS_STORAGE_TEXTURE(3D, type::TextureDimension::k3d)
+#undef DECLARE_FORMATLESS_STORAGE_TEXTURE
 
 inline bool MatchTextureExternal(intrinsic::MatchState&, const type::Type* ty) {
     return ty->IsAnyOf<intrinsic::Any, type::ExternalTexture>();
@@ -733,6 +774,26 @@ inline const type::TexelBuffer* BuildTexelBuffer(intrinsic::MatchState& state,
     auto format = static_cast<TexelFormat>(F.Value());
     auto access = static_cast<Access>(A.Value());
     return state.types.texel_buffer(format, access);
+}
+
+inline bool MatchStorageBuffer(intrinsic::MatchState&,
+                               const type::Type* ty,
+                               intrinsic::Number& A) {
+    if (ty->Is<intrinsic::Any>()) {
+        A = intrinsic::Number::any;
+        return true;
+    }
+    if (auto* sb = ty->As<type::StorageBuffer>()) {
+        A = intrinsic::Number(static_cast<uint32_t>(sb->Access()));
+        return true;
+    }
+    return false;
+}
+
+inline const type::StorageBuffer* BuildStorageBuffer(intrinsic::MatchState& state,
+                                                     const type::Type*,
+                                                     intrinsic::Number A) {
+    return state.types.storage_buffer(static_cast<Access>(A.Value()));
 }
 
 inline bool MatchInputAttachment(intrinsic::MatchState&,

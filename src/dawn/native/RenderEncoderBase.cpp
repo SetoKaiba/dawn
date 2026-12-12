@@ -573,6 +573,9 @@ void RenderEncoderBase::APISetPipeline(RenderPipelineBase* pipeline) {
             if (pipeline->UsesFramebufferFetch()) {
                 mUsageTracker.MarkFramebufferFetchUsed();
             }
+            if (pipeline->UsesResourceTableTextures()) {
+                mUsageTracker.MarkResourceTableTexturesUsed();
+            }
 
             SetRenderPipelineCmd* cmd =
                 allocator->Allocate<SetRenderPipelineCmd>(Command::SetRenderPipeline);

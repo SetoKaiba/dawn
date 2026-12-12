@@ -41,6 +41,7 @@
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/reference.h"
 #include "src/tint/lang/core/type/sampler.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/struct.h"
 #include "src/tint/lang/core/type/texel_buffer.h"
 #include "src/tint/lang/core/type/texture.h"
@@ -180,7 +181,7 @@ bool Type::IsNumericScalarOrVector() const {
 }
 
 bool Type::IsHandle() const {
-    if (IsAnyOf<Sampler, TexelBuffer, Texture>()) {
+    if (IsAnyOf<Sampler, StorageBuffer, TexelBuffer, Texture>()) {
         return true;
     }
     if (auto* binding_array = As<BindingArray>()) {

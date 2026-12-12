@@ -34,10 +34,90 @@
 #include "src/tint/lang/core/type/manager.h"
 #include "src/tint/lang/core/type/multisampled_texture.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
+#include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/u32.h"
 #include "src/tint/utils/rtti/switch.h"
 
 namespace tint::core::type {
+namespace {
+
+ResourceType StorageTextureToResourceType(const core::type::StorageTexture* st) {
+    const bool is_read_write = st->Access() == core::Access::kReadWrite;
+    if (st->Access() != core::Access::kWrite && !is_read_write) {
+        TINT_UNREACHABLE();
+    }
+    switch (st->Dim()) {
+        case core::type::TextureDimension::k1d:
+            return tint::Switch(
+                st->Type(),
+                [&](const core::type::F32*) {
+                    return is_read_write ? ResourceType::kTextureStorage1d_f32_read_write
+                                         : ResourceType::kTextureStorage1d_f32_write;
+                },
+                [&](const core::type::I32*) {
+                    return is_read_write ? ResourceType::kTextureStorage1d_i32_read_write
+                                         : ResourceType::kTextureStorage1d_i32_write;
+                },
+                [&](const core::type::U32*) {
+                    return is_read_write ? ResourceType::kTextureStorage1d_u32_read_write
+                                         : ResourceType::kTextureStorage1d_u32_write;
+                },
+                TINT_ICE_ON_NO_MATCH);
+        case core::type::TextureDimension::k2d:
+            return tint::Switch(
+                st->Type(),
+                [&](const core::type::F32*) {
+                    return is_read_write ? ResourceType::kTextureStorage2d_f32_read_write
+                                         : ResourceType::kTextureStorage2d_f32_write;
+                },
+                [&](const core::type::I32*) {
+                    return is_read_write ? ResourceType::kTextureStorage2d_i32_read_write
+                                         : ResourceType::kTextureStorage2d_i32_write;
+                },
+                [&](const core::type::U32*) {
+                    return is_read_write ? ResourceType::kTextureStorage2d_u32_read_write
+                                         : ResourceType::kTextureStorage2d_u32_write;
+                },
+                TINT_ICE_ON_NO_MATCH);
+        case core::type::TextureDimension::k2dArray:
+            return tint::Switch(
+                st->Type(),
+                [&](const core::type::F32*) {
+                    return is_read_write ? ResourceType::kTextureStorage2dArray_f32_read_write
+                                         : ResourceType::kTextureStorage2dArray_f32_write;
+                },
+                [&](const core::type::I32*) {
+                    return is_read_write ? ResourceType::kTextureStorage2dArray_i32_read_write
+                                         : ResourceType::kTextureStorage2dArray_i32_write;
+                },
+                [&](const core::type::U32*) {
+                    return is_read_write ? ResourceType::kTextureStorage2dArray_u32_read_write
+                                         : ResourceType::kTextureStorage2dArray_u32_write;
+                },
+                TINT_ICE_ON_NO_MATCH);
+        case core::type::TextureDimension::k3d:
+            return tint::Switch(
+                st->Type(),
+                [&](const core::type::F32*) {
+                    return is_read_write ? ResourceType::kTextureStorage3d_f32_read_write
+                                         : ResourceType::kTextureStorage3d_f32_write;
+                },
+                [&](const core::type::I32*) {
+                    return is_read_write ? ResourceType::kTextureStorage3d_i32_read_write
+                                         : ResourceType::kTextureStorage3d_i32_write;
+                },
+                [&](const core::type::U32*) {
+                    return is_read_write ? ResourceType::kTextureStorage3d_u32_read_write
+                                         : ResourceType::kTextureStorage3d_u32_write;
+                },
+                TINT_ICE_ON_NO_MATCH);
+        default:
+            TINT_UNREACHABLE();
+    }
+}
+
+}  // namespace
 
 const core::type::Type* ResourceTypeToType(core::type::Manager& ty, ResourceType type) {
     switch (type) {
@@ -114,6 +194,83 @@ const core::type::Type* ResourceTypeToType(core::type::Manager& ty, ResourceType
             return ty.sampler();
         case ResourceType::kSampler_comparison:
             return ty.comparison_sampler();
+
+        case ResourceType::kTextureStorage1d_f32_write:
+            return ty.storage_texture(core::type::TextureDimension::k1d, core::Access::kWrite,
+                                      ty.f32());
+        case ResourceType::kTextureStorage1d_i32_write:
+            return ty.storage_texture(core::type::TextureDimension::k1d, core::Access::kWrite,
+                                      ty.i32());
+        case ResourceType::kTextureStorage1d_u32_write:
+            return ty.storage_texture(core::type::TextureDimension::k1d, core::Access::kWrite,
+                                      ty.u32());
+        case ResourceType::kTextureStorage2d_f32_write:
+            return ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite,
+                                      ty.f32());
+        case ResourceType::kTextureStorage2d_i32_write:
+            return ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite,
+                                      ty.i32());
+        case ResourceType::kTextureStorage2d_u32_write:
+            return ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite,
+                                      ty.u32());
+        case ResourceType::kTextureStorage2dArray_f32_write:
+            return ty.storage_texture(core::type::TextureDimension::k2dArray, core::Access::kWrite,
+                                      ty.f32());
+        case ResourceType::kTextureStorage2dArray_i32_write:
+            return ty.storage_texture(core::type::TextureDimension::k2dArray, core::Access::kWrite,
+                                      ty.i32());
+        case ResourceType::kTextureStorage2dArray_u32_write:
+            return ty.storage_texture(core::type::TextureDimension::k2dArray, core::Access::kWrite,
+                                      ty.u32());
+        case ResourceType::kTextureStorage3d_f32_write:
+            return ty.storage_texture(core::type::TextureDimension::k3d, core::Access::kWrite,
+                                      ty.f32());
+        case ResourceType::kTextureStorage3d_i32_write:
+            return ty.storage_texture(core::type::TextureDimension::k3d, core::Access::kWrite,
+                                      ty.i32());
+        case ResourceType::kTextureStorage3d_u32_write:
+            return ty.storage_texture(core::type::TextureDimension::k3d, core::Access::kWrite,
+                                      ty.u32());
+        case ResourceType::kTextureStorage1d_f32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k1d, core::Access::kReadWrite,
+                                      ty.f32());
+        case ResourceType::kTextureStorage1d_i32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k1d, core::Access::kReadWrite,
+                                      ty.i32());
+        case ResourceType::kTextureStorage1d_u32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k1d, core::Access::kReadWrite,
+                                      ty.u32());
+        case ResourceType::kTextureStorage2d_f32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite,
+                                      ty.f32());
+        case ResourceType::kTextureStorage2d_i32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite,
+                                      ty.i32());
+        case ResourceType::kTextureStorage2d_u32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite,
+                                      ty.u32());
+        case ResourceType::kTextureStorage2dArray_f32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k2dArray,
+                                      core::Access::kReadWrite, ty.f32());
+        case ResourceType::kTextureStorage2dArray_i32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k2dArray,
+                                      core::Access::kReadWrite, ty.i32());
+        case ResourceType::kTextureStorage2dArray_u32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k2dArray,
+                                      core::Access::kReadWrite, ty.u32());
+        case ResourceType::kTextureStorage3d_f32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k3d, core::Access::kReadWrite,
+                                      ty.f32());
+        case ResourceType::kTextureStorage3d_i32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k3d, core::Access::kReadWrite,
+                                      ty.i32());
+        case ResourceType::kTextureStorage3d_u32_read_write:
+            return ty.storage_texture(core::type::TextureDimension::k3d, core::Access::kReadWrite,
+                                      ty.u32());
+        case ResourceType::kStorageBuffer_read:
+            return ty.storage_buffer(core::Access::kRead);
+        case ResourceType::kStorageBuffer_read_write:
+            return ty.storage_buffer(core::Access::kReadWrite);
         case ResourceType::kEmpty:
             break;
     }
@@ -215,6 +372,11 @@ ResourceType DefaultResourceTypeFor(const core::type::Type* in_type) {
             }
             return ResourceType::kSampler_non_filtering;
         },
+        [&](const core::type::StorageTexture* st) { return StorageTextureToResourceType(st); },
+        [&](const core::type::StorageBuffer* sb) {
+            return sb->Access() == core::Access::kRead ? ResourceType::kStorageBuffer_read
+                                                       : ResourceType::kStorageBuffer_read_write;
+        },
         TINT_ICE_ON_NO_MATCH);
 }
 
@@ -307,6 +469,7 @@ ResourceType DefaultUnfilterableResourceTypeFor(const type::Texture* in_type) {
                     TINT_UNREACHABLE();
             }
         },
+        [&](const core::type::StorageTexture* st) { return StorageTextureToResourceType(st); },
         TINT_ICE_ON_NO_MATCH);
 }
 
@@ -406,6 +569,11 @@ ResourceType TypeToResourceType(const core::type::Type* in_type) {
 
             return ResourceType::kSampler;
         },
+        [&](const core::type::StorageTexture* st) { return StorageTextureToResourceType(st); },
+        [&](const core::type::StorageBuffer* sb) {
+            return sb->Access() == core::Access::kRead ? ResourceType::kStorageBuffer_read
+                                                       : ResourceType::kStorageBuffer_read_write;
+        },
         TINT_ICE_ON_NO_MATCH);
 }
 
@@ -451,6 +619,85 @@ std::vector<ResourceType> ConvertsFrom(const core::type::Type* in_type) {
                 return {};
             }
             return {ResourceType::kSampler_filtering, ResourceType::kSampler_non_filtering};
+        },
+        [&](const core::type::StorageTexture* st) -> std::vector<ResourceType> {
+            if (st->Access() != core::Access::kWrite) {
+                return {};
+            }
+            switch (st->Dim()) {
+                case core::type::TextureDimension::k1d:
+                    return tint::Switch(
+                        st->Type(),
+                        [&](const core::type::F32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage1d_f32_write,
+                                    ResourceType::kTextureStorage1d_f32_read_write};
+                        },
+                        [&](const core::type::I32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage1d_i32_write,
+                                    ResourceType::kTextureStorage1d_i32_read_write};
+                        },
+                        [&](const core::type::U32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage1d_u32_write,
+                                    ResourceType::kTextureStorage1d_u32_read_write};
+                        },
+                        TINT_ICE_ON_NO_MATCH);
+                case core::type::TextureDimension::k2d:
+                    return tint::Switch(
+                        st->Type(),
+                        [&](const core::type::F32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage2d_f32_write,
+                                    ResourceType::kTextureStorage2d_f32_read_write};
+                        },
+                        [&](const core::type::I32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage2d_i32_write,
+                                    ResourceType::kTextureStorage2d_i32_read_write};
+                        },
+                        [&](const core::type::U32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage2d_u32_write,
+                                    ResourceType::kTextureStorage2d_u32_read_write};
+                        },
+                        TINT_ICE_ON_NO_MATCH);
+                case core::type::TextureDimension::k2dArray:
+                    return tint::Switch(
+                        st->Type(),
+                        [&](const core::type::F32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage2dArray_f32_write,
+                                    ResourceType::kTextureStorage2dArray_f32_read_write};
+                        },
+                        [&](const core::type::I32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage2dArray_i32_write,
+                                    ResourceType::kTextureStorage2dArray_i32_read_write};
+                        },
+                        [&](const core::type::U32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage2dArray_u32_write,
+                                    ResourceType::kTextureStorage2dArray_u32_read_write};
+                        },
+                        TINT_ICE_ON_NO_MATCH);
+                case core::type::TextureDimension::k3d:
+                    return tint::Switch(
+                        st->Type(),
+                        [&](const core::type::F32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage3d_f32_write,
+                                    ResourceType::kTextureStorage3d_f32_read_write};
+                        },
+                        [&](const core::type::I32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage3d_i32_write,
+                                    ResourceType::kTextureStorage3d_i32_read_write};
+                        },
+                        [&](const core::type::U32*) -> std::vector<ResourceType> {
+                            return {ResourceType::kTextureStorage3d_u32_write,
+                                    ResourceType::kTextureStorage3d_u32_read_write};
+                        },
+                        TINT_ICE_ON_NO_MATCH);
+                default:
+                    TINT_UNREACHABLE();
+            }
+        },
+        [&](const core::type::StorageBuffer* sb) -> std::vector<ResourceType> {
+            if (sb->Access() == core::Access::kRead) {
+                return {ResourceType::kStorageBuffer_read, ResourceType::kStorageBuffer_read_write};
+            }
+            return {};
         },
         [](Default) -> std::vector<ResourceType> { return {}; });
 }

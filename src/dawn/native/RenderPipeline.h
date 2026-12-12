@@ -144,6 +144,7 @@ class RenderPipelineBase : public PipelineBase,
     bool UsesVertexIndex() const;
     bool UsesInstanceIndex() const;
     bool UsesFramebufferFetch() const;
+    bool UsesResourceTableTextures() const;
 
     const AttachmentState* GetAttachmentState() const;
 
@@ -193,6 +194,7 @@ class RenderPipelineBase : public PipelineBase,
     bool mUsesVertexIndex = false;
     bool mUsesInstanceIndex = false;
     bool mUsesFramebufferFetch = false;
+    bool mUsesResourceTableTextures = false;
 };
 
 }  // namespace dawn::native

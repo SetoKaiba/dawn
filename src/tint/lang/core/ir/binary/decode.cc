@@ -62,6 +62,8 @@
 #include "src/tint/utils/text/string.h"
 #include "src/tint/utils/text/text_style.h"
 
+#include "src/tint/lang/core/type/storage_buffer.h"
+
 TINT_BEGIN_DISABLE_PROTOBUF_WARNINGS();
 #include "src/tint/utils/protos/ir/ir.pb.h"
 TINT_END_DISABLE_PROTOBUF_WARNINGS();
@@ -804,6 +806,8 @@ struct Decoder {
                 return CreateTypeBindingArray(type_in.binding_array());
             case pb::Type::KindCase::kTexelBuffer:
                 return CreateTypeTexelBuffer(type_in.texel_buffer());
+            case pb::Type::KindCase::kStorageBuffer:
+                return CreateTypeStorageBuffer(type_in.storage_buffer());
             case pb::Type::KindCase::kDepthTexture:
                 return CreateTypeDepthTexture(type_in.depth_texture());
             case pb::Type::KindCase::kSampledTexture:
@@ -1129,6 +1133,11 @@ struct Decoder {
 
         auto access = AccessControl(buffer_in.access());
         return mod_out_.Types().texel_buffer(texel_format, access);
+    }
+
+    const core::type::Type* CreateTypeStorageBuffer(const pb::TypeStorageBuffer& buffer_in) {
+        auto access = AccessControl(buffer_in.access());
+        return mod_out_.Types().storage_buffer(access);
     }
 
     const core::type::ExternalTexture* CreateTypeExternalTexture(const pb::TypeExternalTexture&) {
@@ -2286,6 +2295,40 @@ struct Decoder {
                 return core::BuiltinFn::kBufferLength;
             case pb::BuiltinFn::buffer_array_view:
                 return core::BuiltinFn::kBufferArrayView;
+            case pb::BuiltinFn::buffer_load:
+                return core::BuiltinFn::kBufferLoad;
+            case pb::BuiltinFn::buffer_load2:
+                return core::BuiltinFn::kBufferLoad2;
+            case pb::BuiltinFn::buffer_load4:
+                return core::BuiltinFn::kBufferLoad4;
+            case pb::BuiltinFn::buffer_store:
+                return core::BuiltinFn::kBufferStore;
+            case pb::BuiltinFn::buffer_store2:
+                return core::BuiltinFn::kBufferStore2;
+            case pb::BuiltinFn::buffer_store4:
+                return core::BuiltinFn::kBufferStore4;
+            case pb::BuiltinFn::buffer_atomic_load:
+                return core::BuiltinFn::kBufferAtomicLoad;
+            case pb::BuiltinFn::buffer_atomic_store:
+                return core::BuiltinFn::kBufferAtomicStore;
+            case pb::BuiltinFn::buffer_atomic_add:
+                return core::BuiltinFn::kBufferAtomicAdd;
+            case pb::BuiltinFn::buffer_atomic_sub:
+                return core::BuiltinFn::kBufferAtomicSub;
+            case pb::BuiltinFn::buffer_atomic_max:
+                return core::BuiltinFn::kBufferAtomicMax;
+            case pb::BuiltinFn::buffer_atomic_min:
+                return core::BuiltinFn::kBufferAtomicMin;
+            case pb::BuiltinFn::buffer_atomic_and:
+                return core::BuiltinFn::kBufferAtomicAnd;
+            case pb::BuiltinFn::buffer_atomic_or:
+                return core::BuiltinFn::kBufferAtomicOr;
+            case pb::BuiltinFn::buffer_atomic_xor:
+                return core::BuiltinFn::kBufferAtomicXor;
+            case pb::BuiltinFn::buffer_atomic_exchange:
+                return core::BuiltinFn::kBufferAtomicExchange;
+            case pb::BuiltinFn::buffer_atomic_compare_exchange:
+                return core::BuiltinFn::kBufferAtomicCompareExchange;
 
             case pb::BuiltinFn::BuiltinFn_INT_MIN_SENTINEL_DO_NOT_USE_:
             case pb::BuiltinFn::BuiltinFn_INT_MAX_SENTINEL_DO_NOT_USE_:

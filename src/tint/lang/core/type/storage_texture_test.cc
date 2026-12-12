@@ -165,5 +165,68 @@ TEST_F(StorageTextureTest, Clone) {
     EXPECT_TRUE(mt->Type()->Is<F32>());
 }
 
+TEST_F(StorageTextureTest, Formatless_Creation_Hash_Equals) {
+    Manager ty;
+    auto* f32_w1 = ty.storage_texture(TextureDimension::k2d, core::Access::kWrite, ty.f32());
+    auto* f32_w2 = ty.storage_texture(TextureDimension::k2d, core::Access::kWrite, ty.f32());
+    auto* i32_w = ty.storage_texture(TextureDimension::k2d, core::Access::kWrite, ty.i32());
+    auto* u32_w = ty.storage_texture(TextureDimension::k2d, core::Access::kWrite, ty.u32());
+    auto* f32_rw = ty.storage_texture(TextureDimension::k2d, core::Access::kReadWrite, ty.f32());
+    auto* f32_3d = ty.storage_texture(TextureDimension::k3d, core::Access::kWrite, ty.f32());
+    auto* fmt_f32_w =
+        ty.storage_texture(TextureDimension::k2d, core::TexelFormat::kR32Float, core::Access::kWrite);
+
+    EXPECT_EQ(f32_w1, f32_w2);
+    EXPECT_EQ(f32_w1->unique_hash, f32_w2->unique_hash);
+    EXPECT_TRUE(f32_w1->Equals(*f32_w2));
+
+    EXPECT_NE(f32_w1, i32_w);
+    EXPECT_NE(f32_w1, u32_w);
+    EXPECT_NE(i32_w, u32_w);
+    EXPECT_NE(f32_w1, f32_rw);
+    EXPECT_NE(f32_w1, f32_3d);
+    EXPECT_NE(f32_w1, fmt_f32_w);
+
+    EXPECT_FALSE(f32_w1->Equals(*i32_w));
+    EXPECT_FALSE(f32_w1->Equals(*u32_w));
+    EXPECT_FALSE(i32_w->Equals(*u32_w));
+    EXPECT_FALSE(f32_w1->Equals(*f32_rw));
+    EXPECT_FALSE(f32_w1->Equals(*fmt_f32_w));
+
+    EXPECT_EQ(f32_w1->TexelFormat(), core::TexelFormat::kUndefined);
+    EXPECT_TRUE(f32_w1->Type()->Is<F32>());
+    EXPECT_TRUE(i32_w->Type()->Is<I32>());
+    EXPECT_TRUE(u32_w->Type()->Is<U32>());
+}
+
+TEST_F(StorageTextureTest, Formatless_FriendlyName_IdentifierName) {
+    Manager ty;
+    auto* f32_w = ty.storage_texture(TextureDimension::k2d, core::Access::kWrite, ty.f32());
+    auto* i32_rw =
+        ty.storage_texture(TextureDimension::k2dArray, core::Access::kReadWrite, ty.i32());
+    auto* u32_3d = ty.storage_texture(TextureDimension::k3d, core::Access::kWrite, ty.u32());
+
+    EXPECT_EQ(f32_w->FriendlyName(), "texture_storage_2d<f32, write>");
+    EXPECT_EQ(f32_w->IdentifierName(), "texture_storage_2d_f32_write");
+    EXPECT_EQ(i32_rw->FriendlyName(), "texture_storage_2d_array<i32, read_write>");
+    EXPECT_EQ(i32_rw->IdentifierName(), "texture_storage_2d_array_i32_read_write");
+    EXPECT_EQ(u32_3d->FriendlyName(), "texture_storage_3d<u32, write>");
+    EXPECT_EQ(u32_3d->IdentifierName(), "texture_storage_3d_u32_write");
+}
+
+TEST_F(StorageTextureTest, Formatless_Clone) {
+    Manager ty;
+    auto* a = ty.storage_texture(TextureDimension::k2d, core::Access::kReadWrite, ty.u32());
+
+    core::type::Manager mgr;
+    core::type::CloneContext ctx{{nullptr}, {nullptr, &mgr}};
+
+    auto* mt = a->Clone(ctx);
+    EXPECT_EQ(mt->Dim(), TextureDimension::k2d);
+    EXPECT_EQ(mt->TexelFormat(), core::TexelFormat::kUndefined);
+    EXPECT_EQ(mt->Access(), core::Access::kReadWrite);
+    EXPECT_TRUE(mt->Type()->Is<U32>());
+}
+
 }  // namespace
 }  // namespace tint::core::type

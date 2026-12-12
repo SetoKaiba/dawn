@@ -154,6 +154,40 @@ const char* str(BuiltinFn i) {
             return "volatile_zero";
         case BuiltinFn::kResourceLoad:
             return "resource_load";
+        case BuiltinFn::kBufferLoad:
+            return "buffer_load";
+        case BuiltinFn::kBufferLoad2:
+            return "buffer_load2";
+        case BuiltinFn::kBufferLoad4:
+            return "buffer_load4";
+        case BuiltinFn::kBufferStore:
+            return "buffer_store";
+        case BuiltinFn::kBufferStore2:
+            return "buffer_store2";
+        case BuiltinFn::kBufferStore4:
+            return "buffer_store4";
+        case BuiltinFn::kBufferAtomicLoad:
+            return "buffer_atomic_load";
+        case BuiltinFn::kBufferAtomicStore:
+            return "buffer_atomic_store";
+        case BuiltinFn::kBufferAtomicAdd:
+            return "buffer_atomic_add";
+        case BuiltinFn::kBufferAtomicSub:
+            return "buffer_atomic_sub";
+        case BuiltinFn::kBufferAtomicMax:
+            return "buffer_atomic_max";
+        case BuiltinFn::kBufferAtomicMin:
+            return "buffer_atomic_min";
+        case BuiltinFn::kBufferAtomicAnd:
+            return "buffer_atomic_and";
+        case BuiltinFn::kBufferAtomicOr:
+            return "buffer_atomic_or";
+        case BuiltinFn::kBufferAtomicXor:
+            return "buffer_atomic_xor";
+        case BuiltinFn::kBufferAtomicExchange:
+            return "buffer_atomic_exchange";
+        case BuiltinFn::kBufferAtomicCompareExchange:
+            return "buffer_atomic_compare_exchange";
         case BuiltinFn::kReinterpretCast:
             return "reinterpret_cast";
     }
@@ -181,9 +215,23 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
         case BuiltinFn::kCopyCooperativeTensor:
         case BuiltinFn::kRunTensorMultiply:
         case BuiltinFn::kRunTensorMultiplyAccumulate:
+        case BuiltinFn::kBufferAtomicStore:
+        case BuiltinFn::kBufferAtomicAdd:
+        case BuiltinFn::kBufferAtomicSub:
+        case BuiltinFn::kBufferAtomicMax:
+        case BuiltinFn::kBufferAtomicMin:
+        case BuiltinFn::kBufferAtomicAnd:
+        case BuiltinFn::kBufferAtomicOr:
+        case BuiltinFn::kBufferAtomicXor:
+        case BuiltinFn::kBufferAtomicExchange:
+        case BuiltinFn::kBufferAtomicCompareExchange:
             return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad, core::ir::Instruction::Access::kStore};
 
         case BuiltinFn::kAtomicLoadExplicit:
+        case BuiltinFn::kBufferLoad:
+        case BuiltinFn::kBufferLoad2:
+        case BuiltinFn::kBufferLoad4:
+        case BuiltinFn::kBufferAtomicLoad:
         case BuiltinFn::kGather:
         case BuiltinFn::kGatherCompare:
         case BuiltinFn::kRead:
@@ -198,6 +246,9 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
         case BuiltinFn::kSimdgroupStore:
         case BuiltinFn::kFillCooperativeTensor:
         case BuiltinFn::kStore:
+        case BuiltinFn::kBufferStore:
+        case BuiltinFn::kBufferStore2:
+        case BuiltinFn::kBufferStore4:
             return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kStore};
 
         case BuiltinFn::kDistance:

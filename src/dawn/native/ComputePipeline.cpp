@@ -63,6 +63,7 @@ ComputePipelineBase::ComputePipelineBase(DeviceBase* device,
     const EntryPointMetadata& metadata = *GetStage(SingleShaderStage::Compute).metadata;
     mUsesLinearIndex = metadata.usesGlobalInvocationIndex || metadata.usesWorkgroupIndex;
     mUsesGlobalInvocationIndex = metadata.usesGlobalInvocationIndex;
+    mUsesResourceTableTextures = metadata.usesResourceTableTextures;
 
     SetContentHash(ComputeContentHash());
     GetObjectTrackingList()->Track(this);
@@ -100,6 +101,11 @@ bool ComputePipelineBase::UsesLinearIndexing() const {
 bool ComputePipelineBase::UsesGlobalInvocationIndex() const {
     DAWN_CHECK(!IsError());
     return mUsesGlobalInvocationIndex;
+}
+
+bool ComputePipelineBase::UsesResourceTableTextures() const {
+    DAWN_CHECK(!IsError());
+    return mUsesResourceTableTextures;
 }
 
 // static

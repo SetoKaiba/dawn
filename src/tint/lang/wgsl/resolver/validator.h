@@ -390,6 +390,12 @@ class Validator {
     /// @returns true on success, false otherwise
     bool TexelBuffer(const core::type::TexelBuffer* t, const Source& source) const;
 
+    /// Validates a storage buffer handle
+    /// @param t the storage buffer to validate
+    /// @param source the source of the storage buffer
+    /// @returns true on success, false otherwise
+    bool StorageBuffer(const core::type::StorageBuffer* t, const Source& source) const;
+
     /// Validates a sampled texture
     /// @param t the texture to validate
     /// @param source the source of the texture

@@ -27,15 +27,22 @@
 
 #include "src/tint/lang/core/ir/transform/resource_table.h"
 
+#include <algorithm>
 #include <unordered_map>
 #include <utility>
 
+#include "src/tint/lang/core/ir/binary.h"
 #include "src/tint/lang/core/ir/builder.h"
+#include "src/tint/lang/core/ir/let.h"
+#include "src/tint/lang/core/ir/swizzle.h"
 #include "src/tint/lang/core/ir/validator/validate.h"
 #include "src/tint/lang/core/ir/var.h"
 #include "src/tint/lang/core/type/manager.h"
 #include "src/tint/lang/core/type/resource_type.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/sampler.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
+#include "src/tint/utils/containers/hashset.h"
 
 namespace tint::core::ir::transform {
 namespace {
@@ -133,6 +140,258 @@ struct State {
     };
     Hashmap<ir::CoreBuiltinCall*, CallArgs, 8> sampled_call_replacements{};
 
+    struct BlockResourceKey {
+        const core::type::Type* binding_type;
+        core::ir::Value* base;
+        uint32_t shift;
+        uint32_t add_offset;
+        uint32_t swizzle_idx;
+        bool operator==(const BlockResourceKey&) const = default;
+        tint::HashCode HashCode() const {
+            return Hash(binding_type, base, shift, add_offset, swizzle_idx);
+        }
+    };
+
+    BlockResourceKey MakeResourceKey(const core::type::Type* binding_type, ir::Value* idx) const {
+        auto peel_lets = [](ir::Value* v) -> ir::Value* {
+            while (v != nullptr) {
+                auto* res = v->As<ir::InstructionResult>();
+                if (res == nullptr) {
+                    break;
+                }
+                auto* let = res->Instruction()->As<ir::Let>();
+                if (let == nullptr) {
+                    break;
+                }
+                v = let->Value();
+            }
+            return v;
+        };
+        auto get_u32_const = [](ir::Value* v, uint32_t& out) -> bool {
+            if (auto* c = v->As<ir::Constant>()) {
+                if (c->Type()->Is<core::type::U32>()) {
+                    out = c->Value()->ValueAs<uint32_t>();
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        ir::Value* base = peel_lets(idx);
+        uint32_t shift = 0u;
+        uint32_t add_offset = 0u;
+        uint32_t swizzle_idx = 0xFFFFFFFFu;
+        if (auto* res = base->As<ir::InstructionResult>()) {
+            if (auto* bin = res->Instruction()->As<ir::Binary>()) {
+                if (bin->Op() == core::BinaryOp::kAdd) {
+                    uint32_t c = 0u;
+                    if (get_u32_const(bin->RHS(), c)) {
+                        add_offset = c;
+                        base = peel_lets(bin->LHS());
+                    } else if (get_u32_const(bin->LHS(), c)) {
+                        add_offset = c;
+                        base = peel_lets(bin->RHS());
+                    }
+                }
+            }
+        }
+        if (auto* res = base->As<ir::InstructionResult>()) {
+            if (auto* bin = res->Instruction()->As<ir::Binary>()) {
+                if (bin->Op() == core::BinaryOp::kShiftRight) {
+                    uint32_t c = 0u;
+                    if (get_u32_const(bin->RHS(), c) && c < 32u) {
+                        shift = c;
+                        base = peel_lets(bin->LHS());
+                    }
+                }
+            }
+        }
+        if (auto* res = base->As<ir::InstructionResult>()) {
+            if (auto* sw = res->Instruction()->As<ir::Swizzle>()) {
+                if (sw->Indices().Length() == 1u) {
+                    swizzle_idx = sw->Indices()[0];
+                    base = peel_lets(sw->Object());
+                }
+            }
+        }
+        return BlockResourceKey{binding_type, base, shift, add_offset, swizzle_idx};
+    }
+
+    struct CachedResourceLookup {
+        ir::InstructionResult* resource = nullptr;
+        ir::Value* resource_kind = nullptr;
+    };
+    Hashmap<BlockResourceKey, CachedResourceLookup, 16> current_block_resource_cache{};
+
+    struct CachedStorageBufferLookup {
+        ir::InstructionResult* buf_handle = nullptr;
+        ir::Value* byte_len = nullptr;
+        ir::Value* limit_4 = nullptr;
+        ir::Value* limit_8 = nullptr;
+        ir::Value* limit_16 = nullptr;
+        ir::Instruction* insert_after = nullptr;
+    };
+    Hashmap<BlockResourceKey, CachedStorageBufferLookup, 16> current_block_sb_cache{};
+
+    core::ir::Function* current_func = nullptr;
+    Hashmap<core::ir::Function*, ir::Value*, 8> func_api_len_cache{};
+    Hashmap<core::ir::Function*, ir::Value*, 8> func_total_slots_cache{};
+
+    core::ir::Function* ContainingFunction(core::ir::Instruction* inst) {
+        core::ir::Block* blk = inst ? inst->Block() : nullptr;
+        while (blk != nullptr) {
+            core::ir::ControlInstruction* parent = blk->Parent();
+            if (parent == nullptr) {
+                for (auto& fn : ir.functions) {
+                    if (fn->Block() == blk) {
+                        return fn;
+                    }
+                }
+                return nullptr;
+            }
+            blk = parent->Block();
+        }
+        return nullptr;
+    }
+
+    ir::Value* GetOrHoistApiLen(core::ir::Function* fn) {
+        if (fn != nullptr) {
+            if (auto cached = func_api_len_cache.Get(fn)) {
+                return *cached;
+            }
+            ir::Value* api_len = nullptr;
+            if (fn->Block()->Front() != nullptr) {
+                b.InsertBefore(fn->Block()->Front(), [&] {
+                    auto* len_access = b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 0_u);
+                    api_len = b.Load(len_access)->Result();
+                });
+            } else {
+                b.Append(fn->Block(), [&] {
+                    auto* len_access = b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 0_u);
+                    api_len = b.Load(len_access)->Result();
+                });
+            }
+            func_api_len_cache.Add(fn, api_len);
+            return api_len;
+        }
+        auto* len_access = b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 0_u);
+        return b.Load(len_access)->Result();
+    }
+
+    ir::Value* GetOrHoistTotalSlots(core::ir::Function* fn, ir::Value* api_len) {
+        if (fn != nullptr) {
+            if (auto cached = func_total_slots_cache.Get(fn)) {
+                return *cached;
+            }
+            ir::Value* total_slots = nullptr;
+            auto* api_len_inst = api_len->As<ir::InstructionResult>()->Instruction();
+            b.InsertAfter(api_len_inst, [&] {
+                total_slots = b.Add(api_len, b.Constant(u32(config->default_binding_type_order.size())));
+            });
+            func_total_slots_cache.Add(fn, total_slots);
+            return total_slots;
+        }
+        return b.Add(api_len, b.Constant(u32(config->default_binding_type_order.size())));
+    }
+
+    struct BranchlessLookupResult {
+        ir::Value* has_result = nullptr;
+        ir::Value* item_idx = nullptr;
+        ir::Value* resource_kind = nullptr;
+        ir::Value* api_len = nullptr;
+        ir::Value* byte_len = nullptr;
+    };
+
+    bool UseBranchlessFastPath() const { return config->branchless_fast_path; }
+    bool UseInterleavedMetadata() const { return config->interleaved_metadata; }
+
+    BranchlessLookupResult EmitBranchlessLookup(const core::type::Type* binding_type,
+                                                ir::Value* idx,
+                                                bool want_item_idx,
+                                                bool want_kind,
+                                                core::ir::Function* fn_hint = nullptr,
+                                                bool want_byte_len = false) {
+        core::ir::Function* fn = fn_hint != nullptr ? fn_hint : current_func;
+        ir::Value* api_len = GetOrHoistApiLen(fn);
+        auto* in_range = b.LessThan(idx, api_len);
+        auto* safe_idx = b.Call(ty.u32(), core::BuiltinFn::kSelect, 0_u, idx, in_range);
+
+        ir::Value* meta_val = nullptr;
+        ir::Value* raw_byte_len = nullptr;
+        if (want_byte_len && UseInterleavedMetadata()) {
+            auto* meta_access =
+                b.Access(ty.ptr<storage, vec2<u32>, read>(), storage_buffer, 1_u, safe_idx);
+            auto* meta_vec = b.Load(meta_access)->Result();
+            meta_val = b.Swizzle(ty.u32(), meta_vec, {0u});
+            raw_byte_len = b.Swizzle(ty.u32(), meta_vec, {1u});
+        } else {
+            meta_val = GetTypeId(safe_idx);
+        }
+
+        ir::Value* type_id = nullptr;
+        if (config->get_sampler_index_from_metadata && IsSampler(binding_type)) {
+            type_id = b.And(meta_val, u32(0xFFFF));
+        } else {
+            type_id = meta_val;
+        }
+
+        ir::Value* eq = nullptr;
+        std::vector<ResourceType> conv = core::type::ConvertsFrom(binding_type);
+        if (conv.size() == 2 &&
+            (static_cast<uint32_t>(conv[0]) + 1u == static_cast<uint32_t>(conv[1]) ||
+             static_cast<uint32_t>(conv[1]) + 1u == static_cast<uint32_t>(conv[0]))) {
+            uint32_t lo =
+                std::min(static_cast<uint32_t>(conv[0]), static_cast<uint32_t>(conv[1]));
+            auto* diff = b.Subtract(type_id, b.Constant(u32(lo)));
+            eq = b.LessThanEqual(diff, 1_u);
+        } else if (!conv.empty()) {
+            auto* conv_ty = ty.vec(ty.u32(), static_cast<uint32_t>(conv.size()));
+            auto* lhs = b.Construct(conv_ty, type_id);
+            Vector<Value*, 4> vals;
+            for (auto& r : conv) {
+                vals.Push(b.Value(u32(r)));
+            }
+            auto* rhs = b.Construct(conv_ty, vals);
+            auto* cmp = b.Equal(lhs, rhs);
+            eq = b.Call(ty.bool_(), core::BuiltinFn::kAny, cmp);
+        } else {
+            ResourceType resource_ty = core::type::TypeToResourceType(binding_type);
+            eq = b.Equal(type_id, u32(resource_ty));
+        }
+
+        auto* has = b.And(in_range, eq);
+        ir::Value* item_idx = nullptr;
+        ir::Value* kind = nullptr;
+        ir::Value* byte_len = nullptr;
+        if (want_item_idx || want_kind) {
+            ResourceType default_res_ty = core::type::DefaultResourceTypeFor(binding_type);
+            if (want_item_idx) {
+                auto idx_iter = resource_type_to_default_idx.find(default_res_ty);
+                TINT_IR_ASSERT(ir, idx_iter != resource_type_to_default_idx.end());
+                auto* default_idx = b.Add(u32(idx_iter->second), api_len);
+                item_idx = b.Call(ty.u32(), core::BuiltinFn::kSelect, default_idx, idx, has);
+                ir.SetName(item_idx, "item_idx");
+            }
+            if (want_kind) {
+                kind = b.Call(ty.u32(), core::BuiltinFn::kSelect, b.Constant(u32(default_res_ty)),
+                              type_id, has);
+            }
+        }
+        if (raw_byte_len != nullptr) {
+            // Default storage buffers created by Dawn's ResourceTableDefaultResources are always
+            // 64 bytes, so invalid/out-of-bounds slots resolve byte_len without a second load.
+            byte_len = b.Call(ty.u32(), core::BuiltinFn::kSelect, 64_u, raw_byte_len, has);
+            ir.SetName(byte_len, "buffer_byte_len");
+        }
+        return BranchlessLookupResult{
+            .has_result = has,
+            .item_idx = item_idx,
+            .resource_kind = kind,
+            .api_len = api_len,
+            .byte_len = byte_len,
+        };
+    }
+
     /// Process the module.
     Result<SuccessType> Process() {
         // Find calls to hasResource() and getResource().
@@ -177,34 +436,478 @@ struct State {
 
     void ReplaceHasResourceCalls(const Vector<core::ir::CoreBuiltinCall*, 8>& calls) {
         for (auto* call : calls) {
+            core::ir::Function* fn = UseBranchlessFastPath() ? ContainingFunction(call) : nullptr;
             b.InsertBefore(call, [&] {
                 auto [binding_type, idx] = GetResourceTableCallInfo(call);
-                GenHasResource(call->DetachResult(), binding_type, idx);
+                if (UseBranchlessFastPath()) {
+                    auto lookup = EmitBranchlessLookup(binding_type, idx, /*want_item_idx=*/false,
+                                                       /*want_kind=*/false, fn);
+                    call->Result()->ReplaceAllUsesWith(lookup.has_result);
+                } else {
+                    GenHasResource(call->DetachResult(), binding_type, idx);
+                }
             });
             call->Destroy();
         }
     }
 
     void ReplaceGetResourceCalls(const Vector<core::ir::CoreBuiltinCall*, 8>& calls) {
+        Hashset<core::ir::CoreBuiltinCall*, 16> branchless_sb_calls;
+        Hashmap<core::ir::CoreBuiltinCall*, Info, 8> branchless_sampler_calls;
         for (auto* call : calls) {
+            if (UseBranchlessFastPath()) {
+                const core::type::Type* binding_ty =
+                    std::get<const core::type::Type*>(call->ExplicitTemplateParams()[0]);
+                if (binding_ty->Is<core::type::StorageBuffer>()) {
+                    branchless_sb_calls.Add(call);
+                    continue;
+                }
+            }
+            core::ir::Function* fn = UseBranchlessFastPath() ? ContainingFunction(call) : nullptr;
             b.InsertBefore(call, [&] {
                 auto [binding_type, idx] = GetResourceTableCallInfo(call);
+                if (binding_type->Is<core::type::StorageBuffer>()) {
+                    ReplaceStorageBufferGetResource(call, binding_type, idx);
+                    return;
+                }
+                if (UseBranchlessFastPath()) {
+                    if (binding_type->Is<core::type::Sampler>() &&
+                        call->Result()->NumUsages() >= 2u) {
+                        branchless_sampler_calls.Add(call, Info{
+                                                               .binding_type = binding_type,
+                                                               .slot_idx = idx,
+                                                               .operand_idx = 0,
+                                                           });
+                    }
+                    ir::InstructionResult* shared_non_sampled_res = nullptr;
+                    for (auto& usage : call->Result()->UsagesSorted()) {
+                        auto* use_call = usage.instruction->As<ir::CoreBuiltinCall>();
+                        TINT_IR_ASSERT(ir, use_call);
+                        switch (use_call->Func()) {
+                            case core::BuiltinFn::kTextureStore:
+                            case core::BuiltinFn::kTextureLoad:
+                            case core::BuiltinFn::kTextureDimensions:
+                            case core::BuiltinFn::kTextureNumLayers:
+                            case core::BuiltinFn::kTextureNumLevels:
+                            case core::BuiltinFn::kTextureNumSamples: {
+                                if (shared_non_sampled_res == nullptr) {
+                                    auto lookup = EmitBranchlessLookup(
+                                        binding_type, idx, /*want_item_idx=*/true,
+                                        /*want_kind=*/false, fn);
+                                    shared_non_sampled_res =
+                                        GenGetResource(lookup.item_idx, binding_type)->Result();
+                                }
+                                use_call->SetOperand(usage.operand_index, shared_non_sampled_res);
+                                break;
+                            }
+                            default:
+                                ReplaceGetResourceCallUsage(usage, binding_type, idx);
+                                break;
+                        }
+                    }
+                    return;
+                }
                 for (auto& usage : call->Result()->UsagesSorted()) {
                     ReplaceGetResourceCallUsage(usage, binding_type, idx);
                 }
             });
         }
 
-        // We should have gathered the potential texture/sampler pairs needed for the call so we can
-        // now replace all the sampled calls.
-        for (auto& entry : sampled_call_replacements) {
-            GenSampledGetResource(entry.key, entry.value);
+        // In branchless_fast_path, walk blocks in forward dominating order so storage_buffer
+        // lookups, multi-use dominating sampler lookups, and sampled texture/sampler calls all
+        // benefit from dominating-scope CSE and function-level api_len hoisting.
+        if (UseBranchlessFastPath() && (!sampled_call_replacements.IsEmpty() ||
+                                        !branchless_sb_calls.IsEmpty() ||
+                                        !branchless_sampler_calls.IsEmpty())) {
+            auto walk_block = [&](auto&& self, core::ir::Block* blk) -> void {
+                Vector<core::ir::Instruction*, 16> insts;
+                for (auto* inst : *blk) {
+                    insts.Push(inst);
+                }
+                for (auto* inst : insts) {
+                    if (auto* call = inst->As<ir::CoreBuiltinCall>()) {
+                        if (branchless_sb_calls.Contains(call)) {
+                            b.InsertBefore(call, [&] {
+                                auto [binding_type, idx] = GetResourceTableCallInfo(call);
+                                ReplaceStorageBufferGetResource(call, binding_type, idx);
+                            });
+                        } else if (auto sampler_info = branchless_sampler_calls.Get(call)) {
+                            const bool want_kind =
+                                sampler_info->binding_type->As<core::type::Sampler>()->Kind() !=
+                                core::type::SamplerKind::kComparisonSampler;
+                            BlockResourceKey key =
+                                MakeResourceKey(sampler_info->binding_type, sampler_info->slot_idx);
+                            auto existing = current_block_resource_cache.Get(key);
+                            if (!existing || existing->resource == nullptr ||
+                                (want_kind && existing->resource_kind == nullptr)) {
+                                b.InsertBefore(call, [&] {
+                                    auto lookup = EmitBranchlessLookup(
+                                        sampler_info->binding_type, sampler_info->slot_idx,
+                                        /*want_item_idx=*/true, /*want_kind=*/want_kind);
+                                    if (lookup.resource_kind != nullptr) {
+                                        ir.SetName(lookup.resource_kind, "sampler_kind");
+                                    }
+                                    ir::InstructionResult* res =
+                                        GenGetResource(lookup.item_idx, sampler_info->binding_type)
+                                            ->Result();
+                                    current_block_resource_cache.Replace(
+                                        key, CachedResourceLookup{
+                                                 .resource = res,
+                                                 .resource_kind = lookup.resource_kind,
+                                             });
+                                });
+                            }
+                        } else if (auto entry = sampled_call_replacements.Get(call)) {
+                            GenSampledGetResource(call, *entry);
+                        }
+                    } else if (auto* ctrl = inst->As<ir::ControlInstruction>()) {
+                        ctrl->ForeachBlock([&](core::ir::Block* child) {
+                            auto saved_res = current_block_resource_cache;
+                            auto saved_sb = current_block_sb_cache;
+                            self(self, child);
+                            current_block_resource_cache = std::move(saved_res);
+                            current_block_sb_cache = std::move(saved_sb);
+                        });
+                    }
+                }
+            };
+            for (auto& fn : ir.functions) {
+                current_func = fn;
+                current_block_resource_cache.Clear();
+                current_block_sb_cache.Clear();
+                walk_block(walk_block, fn->Block());
+            }
+            current_func = nullptr;
+            current_block_resource_cache.Clear();
+            current_block_sb_cache.Clear();
+        } else {
+            for (auto& entry : sampled_call_replacements) {
+                GenSampledGetResource(entry.key, entry.value);
+            }
         }
 
         // Destroy all known getResource calls, they should have been replaced above
         for (auto* call : calls) {
             TINT_IR_ASSERT(ir, call->Result()->UsagesUnsorted().IsEmpty());
             call->Destroy();
+        }
+    }
+
+    // Hoists metadata validation, item_idx, byte_len, and resource load ONCE at the getResource
+    // call site for `storage_buffer<A>`, then rewrites each bufferLoad/Store/Length/Atomic usage
+    // in place using the hoisted handle and byte length with overflow-safe bounds checking.
+    void ReplaceStorageBufferGetResource(core::ir::CoreBuiltinCall* call,
+                                         const core::type::Type* binding_type,
+                                         ir::Value* idx) {
+        Vector<ir::CoreBuiltinCall*, 8> usages;
+        Vector<ir::Let*, 4> lets;
+        auto collect = [&](auto&& self, ir::Value* val) -> void {
+            for (auto& usage : val->UsagesSorted()) {
+                if (auto* let = usage.instruction->As<ir::Let>()) {
+                    lets.Push(let);
+                    self(self, let->Result());
+                } else {
+                    auto* use_call = usage.instruction->As<ir::CoreBuiltinCall>();
+                    TINT_IR_ASSERT(ir, use_call);
+                    usages.Push(use_call);
+                }
+            }
+        };
+        collect(collect, call->Result());
+
+        if (usages.IsEmpty()) {
+            for (size_t i = lets.Length(); i > 0; --i) {
+                lets[i - 1]->Destroy();
+            }
+            return;
+        }
+
+        bool needs_handle = false;
+        for (auto* use_call : usages) {
+            if (use_call->Func() != core::BuiltinFn::kBufferLength) {
+                needs_handle = true;
+                break;
+            }
+        }
+
+        // Emit validation and item_idx resolution ONCE at the getResource call site, or reuse a
+        // dominating cached storage_buffer lookup in branchless_fast_path.
+        ir::Value* byte_len = nullptr;
+        ir::InstructionResult* buf_handle = nullptr;
+        ir::Value* hoisted_limit_4 = nullptr;
+        ir::Value* hoisted_limit_8 = nullptr;
+        ir::Value* hoisted_limit_16 = nullptr;
+        ir::Instruction* limit_insert_after = nullptr;
+        BlockResourceKey sb_key = MakeResourceKey(binding_type, idx);
+        bool reused_sb = false;
+
+        if (UseBranchlessFastPath()) {
+            if (auto cached = current_block_sb_cache.Get(sb_key)) {
+                if (cached->byte_len != nullptr && (!needs_handle || cached->buf_handle != nullptr)) {
+                    byte_len = cached->byte_len;
+                    buf_handle = cached->buf_handle;
+                    hoisted_limit_4 = cached->limit_4;
+                    hoisted_limit_8 = cached->limit_8;
+                    hoisted_limit_16 = cached->limit_16;
+                    limit_insert_after = cached->insert_after;
+                    reused_sb = true;
+                }
+            }
+        }
+
+        if (!reused_sb) {
+            ir::Value* item_idx = nullptr;
+            ir::Value* api_len = nullptr;
+            if (UseBranchlessFastPath()) {
+                auto lookup = EmitBranchlessLookup(binding_type, idx, /*want_item_idx=*/true,
+                                                   /*want_kind=*/false, /*fn_hint=*/nullptr,
+                                                   /*want_byte_len=*/UseInterleavedMetadata());
+                item_idx = lookup.item_idx;
+                api_len = lookup.api_len;
+                if (lookup.byte_len != nullptr) {
+                    byte_len = lookup.byte_len;
+                    limit_insert_after = byte_len->As<ir::InstructionResult>()->Instruction();
+                }
+            } else {
+                auto* has_result = b.InstructionResult(ty.bool_());
+                GenHasResource(has_result, binding_type, idx);
+
+                auto* get_check = b.If(has_result);
+                auto* item_idx_res = b.InstructionResult(ty.u32());
+                get_check->SetResult(item_idx_res);
+                ir.SetName(get_check, "item_idx");
+
+                b.Append(get_check->True(), [&] { b.ExitIf(get_check, idx); });
+                b.Append(get_check->False(), [&] {
+                    ir::Value* r = GetDefaultIndexForResourceType(
+                        core::type::DefaultResourceTypeFor(binding_type));
+                    b.ExitIf(get_check, r);
+                });
+                item_idx = item_idx_res;
+
+                auto* api_len_access = b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 0_u);
+                api_len = b.Load(api_len_access)->Result();
+            }
+
+            if (byte_len == nullptr) {
+                ir::Instruction* byte_len_inst = nullptr;
+                if (UseInterleavedMetadata()) {
+                    auto* meta_ptr =
+                        b.Access(ty.ptr<storage, vec2<u32>, read>(), storage_buffer, 1_u, item_idx);
+                    byte_len_inst = b.LoadVectorElement(meta_ptr, 1_u);
+                } else {
+                    // Load byte_len from metadata.bindings[(metadata.array_length + kDefaultCount) + item_idx].
+                    ir::Value* total_slots =
+                        UseBranchlessFastPath()
+                            ? GetOrHoistTotalSlots(current_func, api_len)
+                            : b.Add(api_len,
+                                    b.Constant(u32(config->default_binding_type_order.size())));
+                    auto* byte_len_idx = b.Add(total_slots, item_idx);
+                    auto* byte_len_access =
+                        b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 1_u, byte_len_idx);
+                    byte_len_inst = b.Load(byte_len_access);
+                }
+                byte_len = byte_len_inst->Result();
+                ir.SetName(byte_len, "buffer_byte_len");
+                limit_insert_after = byte_len_inst;
+            }
+
+            if (needs_handle) {
+                auto* handle_inst = GenGetResource(item_idx, binding_type);
+                buf_handle = handle_inst->Result();
+                limit_insert_after = handle_inst;
+            }
+        }
+
+        // For branchless_fast_path, hoist per-width exclusive byte-offset limits ONCE at the
+        // dominating lookup site: limit_w = select(0u, byte_len - (w - 1u), byte_len >= w), so
+        // every bounds test is a single unsigned compare (byte_offset < limit_w).
+        auto get_hoisted_limit = [&](uint32_t width) -> ir::Value* {
+            ir::Value** slot = (width == 4u)
+                                   ? &hoisted_limit_4
+                                   : ((width == 8u) ? &hoisted_limit_8 : &hoisted_limit_16);
+            if (*slot != nullptr) {
+                return *slot;
+            }
+            auto emit_lim = [&] {
+                auto* ge_w = b.GreaterThanEqual(byte_len, b.Constant(u32(width)));
+                auto* lim_raw = b.Subtract(byte_len, b.Constant(u32(width - 1u)));
+                *slot = b.Call(ty.u32(), core::BuiltinFn::kSelect, 0_u, lim_raw, ge_w);
+            };
+            if (limit_insert_after != nullptr) {
+                b.InsertAfter(limit_insert_after, emit_lim);
+            } else {
+                b.InsertBefore(call, emit_lim);
+            }
+            return *slot;
+        };
+
+        for (auto* use_call : usages) {
+            if (use_call->Func() == core::BuiltinFn::kBufferLength) {
+                use_call->Result()->ReplaceAllUsesWith(byte_len);
+                use_call->Destroy();
+                continue;
+            }
+
+            uint32_t width = 4u;
+            bool is_void = false;
+            bool is_pure_load = false;
+            switch (use_call->Func()) {
+                case core::BuiltinFn::kBufferLoad:
+                    width = 4u;
+                    is_pure_load = true;
+                    break;
+                case core::BuiltinFn::kBufferLoad2:
+                    width = 8u;
+                    is_pure_load = true;
+                    break;
+                case core::BuiltinFn::kBufferLoad4:
+                    width = 16u;
+                    is_pure_load = true;
+                    break;
+                case core::BuiltinFn::kBufferStore:
+                    width = 4u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferStore2:
+                    width = 8u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferStore4:
+                    width = 16u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferAtomicStore:
+                    width = 4u;
+                    is_void = true;
+                    break;
+                case core::BuiltinFn::kBufferAtomicLoad:
+                case core::BuiltinFn::kBufferAtomicAdd:
+                case core::BuiltinFn::kBufferAtomicSub:
+                case core::BuiltinFn::kBufferAtomicMax:
+                case core::BuiltinFn::kBufferAtomicMin:
+                case core::BuiltinFn::kBufferAtomicAnd:
+                case core::BuiltinFn::kBufferAtomicOr:
+                case core::BuiltinFn::kBufferAtomicXor:
+                case core::BuiltinFn::kBufferAtomicExchange:
+                case core::BuiltinFn::kBufferAtomicCompareExchange:
+                    width = 4u;
+                    break;
+                default:
+                    TINT_IR_UNREACHABLE(ir)
+                        << "unknown storage_buffer builtin function: " << use_call->Func();
+            }
+
+            if (UseBranchlessFastPath()) {
+                if (is_pure_load && !use_call->Result()->IsUsed()) {
+                    use_call->Destroy();
+                    continue;
+                }
+                ir::Value* limit_val = get_hoisted_limit(width);
+                if (is_pure_load) {
+                    b.InsertBefore(use_call, [&] {
+                        ir::Value* byte_offset = use_call->Args()[1];
+                        auto* in_bounds = b.LessThan(byte_offset, limit_val);
+                        auto* safe_off =
+                            b.Call(ty.u32(), core::BuiltinFn::kSelect, 0_u, byte_offset, in_bounds);
+                        const core::type::Type* result_ty = use_call->Result()->Type();
+                        auto* raw_val = b.Call(result_ty, use_call->Func(), buf_handle, safe_off);
+                        auto* res_val = b.Call(result_ty, core::BuiltinFn::kSelect,
+                                               b.Zero(result_ty), raw_val, in_bounds);
+                        use_call->Result()->ReplaceAllUsesWith(res_val);
+                    });
+                    use_call->Destroy();
+                    continue;
+                }
+                b.InsertBefore(use_call, [&] {
+                    ir::Value* byte_offset = use_call->Args()[1];
+                    auto* in_bounds = b.LessThan(byte_offset, limit_val);
+                    auto* check = b.If(in_bounds);
+                    if (is_void || !use_call->Result()->IsUsed()) {
+                        b.Append(check->True(), [&] {
+                            Vector<ir::Value*, 4> new_args;
+                            new_args.Push(buf_handle);
+                            for (size_t i = 1; i < use_call->Args().size(); ++i) {
+                                new_args.Push(use_call->Args()[i]);
+                            }
+                            b.Call(use_call->Result()->Type(), use_call->Func(),
+                                   std::move(new_args));
+                            b.ExitIf(check);
+                        });
+                    } else {
+                        const core::type::Type* result_ty = use_call->Result()->Type();
+                        check->SetResult(use_call->DetachResult());
+                        b.Append(check->True(), [&] {
+                            Vector<ir::Value*, 4> new_args;
+                            new_args.Push(buf_handle);
+                            for (size_t i = 1; i < use_call->Args().size(); ++i) {
+                                new_args.Push(use_call->Args()[i]);
+                            }
+                            auto* new_call =
+                                b.Call(result_ty, use_call->Func(), std::move(new_args));
+                            b.ExitIf(check, new_call);
+                        });
+                        b.Append(check->False(), [&] { b.ExitIf(check, b.Zero(result_ty)); });
+                    }
+                });
+                use_call->Destroy();
+                continue;
+            }
+
+            b.InsertBefore(use_call, [&] {
+                ir::Value* byte_offset = use_call->Args()[1];
+                auto* ok_len = b.GreaterThanEqual(byte_len, b.Constant(u32(width)));
+                auto* max_off = b.Subtract(byte_len, b.Constant(u32(width)));
+                auto* ok_off = b.LessThanEqual(byte_offset, max_off);
+                auto* in_bounds = b.And(ok_len, ok_off);
+
+                auto* check = b.If(in_bounds);
+                if (is_void || !use_call->Result()->IsUsed()) {
+                    b.Append(check->True(), [&] {
+                        Vector<ir::Value*, 4> new_args;
+                        new_args.Push(buf_handle);
+                        for (size_t i = 1; i < use_call->Args().size(); ++i) {
+                            new_args.Push(use_call->Args()[i]);
+                        }
+                        b.Call(use_call->Result()->Type(), use_call->Func(), std::move(new_args));
+                        b.ExitIf(check);
+                    });
+                } else {
+                    const core::type::Type* result_ty = use_call->Result()->Type();
+                    check->SetResult(use_call->DetachResult());
+                    b.Append(check->True(), [&] {
+                        Vector<ir::Value*, 4> new_args;
+                        new_args.Push(buf_handle);
+                        for (size_t i = 1; i < use_call->Args().size(); ++i) {
+                            new_args.Push(use_call->Args()[i]);
+                        }
+                        auto* new_call = b.Call(result_ty, use_call->Func(), std::move(new_args));
+                        b.ExitIf(check, new_call);
+                    });
+                    b.Append(check->False(), [&] { b.ExitIf(check, b.Zero(result_ty)); });
+                }
+            });
+            use_call->Destroy();
+        }
+
+        if (UseBranchlessFastPath() && byte_len != nullptr &&
+            (!reused_sb || hoisted_limit_4 != nullptr || hoisted_limit_8 != nullptr ||
+             hoisted_limit_16 != nullptr)) {
+            current_block_sb_cache.Replace(
+                sb_key,
+                CachedStorageBufferLookup{
+                    .buf_handle = buf_handle,
+                    .byte_len = byte_len,
+                    .limit_4 = hoisted_limit_4,
+                    .limit_8 = hoisted_limit_8,
+                    .limit_16 = hoisted_limit_16,
+                    .insert_after = limit_insert_after,
+                });
+        }
+
+        for (size_t i = lets.Length(); i > 0; --i) {
+            TINT_IR_ASSERT(ir, lets[i - 1]->Result()->UsagesUnsorted().IsEmpty());
+            lets[i - 1]->Destroy();
         }
     }
 
@@ -266,6 +969,10 @@ struct State {
 
     // Get the type id from the metadata buffer
     core::ir::InstructionResult* GetTypeId(core::ir::Value* idx) {
+        if (UseInterleavedMetadata()) {
+            auto* meta_ptr = b.Access(ty.ptr<storage, vec2<u32>, read>(), storage_buffer, 1_u, idx);
+            return b.LoadVectorElement(meta_ptr, 0_u)->Result();
+        }
         auto* metadata_access = b.Access(ty.ptr<storage, u32, read>(), storage_buffer, 1_u, idx);
         return b.Load(metadata_access)->Result();
     }
@@ -395,10 +1102,37 @@ struct State {
 
     // We have a bind-less texture/sampler, we need to verify the ResourceKind matches what we need
     // and substitute in a default if needed.
-    ir::InstructionResult* GetBindlessKind(ir::CoreBuiltinCall* call,
-                                           const Info& info,
-                                           bool is_sampler_comparison_call,
-                                           std::string_view name) {
+    ir::Value* GetBindlessKind(ir::CoreBuiltinCall* call,
+                               const Info& info,
+                               bool is_sampler_comparison_call,
+                               std::string_view name) {
+        if (UseBranchlessFastPath()) {
+            const bool want_kind = !is_sampler_comparison_call;
+            BlockResourceKey key = MakeResourceKey(info.binding_type, info.slot_idx);
+            if (auto cached = current_block_resource_cache.Get(key)) {
+                if (cached->resource != nullptr && (!want_kind || cached->resource_kind != nullptr)) {
+                    call->SetOperand(info.operand_idx, cached->resource);
+                    return want_kind ? cached->resource_kind : nullptr;
+                }
+            }
+            ir::Value* resource_kind = nullptr;
+            b.InsertBefore(call, [&] {
+                auto lookup =
+                    EmitBranchlessLookup(info.binding_type, info.slot_idx, /*want_item_idx=*/true,
+                                         /*want_kind=*/want_kind);
+                resource_kind = lookup.resource_kind;
+                if (resource_kind != nullptr) {
+                    ir.SetName(resource_kind, name);
+                }
+                ir::InstructionResult* res =
+                    GenGetResource(lookup.item_idx, info.binding_type)->Result();
+                call->SetOperand(info.operand_idx, res);
+                current_block_resource_cache.Replace(
+                    key, CachedResourceLookup{.resource = res, .resource_kind = resource_kind});
+            });
+            return resource_kind;
+        }
+
         ir::InstructionResult* resource_kind = nullptr;
         b.InsertBefore(call, [&] {
             // Determine if the slot kind matches the type in WGSL
@@ -549,6 +1283,11 @@ struct State {
                 if (tex_res->Is<ir::Constant>() &&
                     tex_res->As<ir::Constant>()->Value()->ValueAs<bool>() == true) {
                     samp_res = tex_res;
+                } else if (UseBranchlessFastPath()) {
+                    auto* not_filtering =
+                        b.NotEqual(sampler_kind, u32(ResourceType::kSampler_filtering));
+                    samp_res = b.Or(not_filtering, tex_res);
+                    ir.SetName(samp_res, "texture_sampler_combo_valid");
                 } else {
                     auto* sampler_compare =
                         b.Equal(sampler_kind, u32(ResourceType::kSampler_filtering));
@@ -611,10 +1350,13 @@ struct State {
                                                 config->default_binding_type_order);
 
             // Create the metadata table for resource type information
+            const core::type::Type* bindings_ty =
+                UseInterleavedMetadata() ? static_cast<const core::type::Type*>(ty.array<vec2<u32>>())
+                                         : static_cast<const core::type::Type*>(ty.array<u32>());
             auto* str = ty.Struct(ir.symbols.New("tint_resource_table_metadata_struct"),
                                   Vector<core::type::Manager::StructMemberDesc, 2>{
                                       {ir.symbols.New("array_length"), ty.u32()},
-                                      {ir.symbols.New("bindings"), ty.array<u32>()},
+                                      {ir.symbols.New("bindings"), bindings_ty},
                                   });
             auto* sb_ty = ty.ptr(storage, str, read);
 

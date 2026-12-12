@@ -44,6 +44,7 @@
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/reference.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/type.h"
 #include "src/tint/lang/core/type/u16.h"
@@ -282,6 +283,16 @@ const core::type::StorageTexture* Manager::storage_texture(TextureDimension dim,
                                                            core::Access access) {
     const auto* subtype = SubtypeFor(format);
     return Get<core::type::StorageTexture>(dim, format, access, subtype);
+}
+
+const core::type::StorageTexture* Manager::storage_texture(TextureDimension dim,
+                                                           core::Access access,
+                                                           const core::type::Type* subtype) {
+    return Get<core::type::StorageTexture>(dim, core::TexelFormat::kUndefined, access, subtype);
+}
+
+const core::type::StorageBuffer* Manager::storage_buffer(core::Access access) {
+    return Get<core::type::StorageBuffer>(access);
 }
 
 const core::type::TexelBuffer* Manager::texel_buffer(core::TexelFormat format,

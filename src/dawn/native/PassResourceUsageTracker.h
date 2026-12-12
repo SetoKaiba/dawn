@@ -73,6 +73,7 @@ class SyncScopeUsageTracker {
     void SetUsedResourceTable(ResourceTableBase* table);
 
     // Returns the per-pass usage for use by backends for APIs with explicit barriers.
+    void MarkResourceTableTexturesUsed();
     SyncScopeResourceUsage AcquireSyncScopeUsage();
 
   protected:
@@ -88,6 +89,7 @@ class SyncScopeUsageTracker {
         mTextureSyncInfos;
     RAW_PTR_EXCLUSION absl::flat_hash_set<ExternalTextureBase*> mExternalTextureUsages;
     raw_ptr<ResourceTableBase> mUsedResourceTable = nullptr;
+    bool mResourceTableTexturesUsed = false;
 };
 
 // Helper class to build the SyncScopeResourceUsage of a single dispatch in a compute pass.

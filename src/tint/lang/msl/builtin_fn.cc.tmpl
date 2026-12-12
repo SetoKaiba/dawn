@@ -52,9 +52,23 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
         case BuiltinFn::kCopyCooperativeTensor:
         case BuiltinFn::kRunTensorMultiply:
         case BuiltinFn::kRunTensorMultiplyAccumulate:
+        case BuiltinFn::kBufferAtomicStore:
+        case BuiltinFn::kBufferAtomicAdd:
+        case BuiltinFn::kBufferAtomicSub:
+        case BuiltinFn::kBufferAtomicMax:
+        case BuiltinFn::kBufferAtomicMin:
+        case BuiltinFn::kBufferAtomicAnd:
+        case BuiltinFn::kBufferAtomicOr:
+        case BuiltinFn::kBufferAtomicXor:
+        case BuiltinFn::kBufferAtomicExchange:
+        case BuiltinFn::kBufferAtomicCompareExchange:
             return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kLoad, core::ir::Instruction::Access::kStore};
 
         case BuiltinFn::kAtomicLoadExplicit:
+        case BuiltinFn::kBufferLoad:
+        case BuiltinFn::kBufferLoad2:
+        case BuiltinFn::kBufferLoad4:
+        case BuiltinFn::kBufferAtomicLoad:
         case BuiltinFn::kGather:
         case BuiltinFn::kGatherCompare:
         case BuiltinFn::kRead:
@@ -69,6 +83,9 @@ tint::core::ir::Instruction::Accesses GetSideEffects(BuiltinFn fn) {
         case BuiltinFn::kSimdgroupStore:
         case BuiltinFn::kFillCooperativeTensor:
         case BuiltinFn::kStore:
+        case BuiltinFn::kBufferStore:
+        case BuiltinFn::kBufferStore2:
+        case BuiltinFn::kBufferStore4:
             return core::ir::Instruction::Accesses{core::ir::Instruction::Access::kStore};
 
         case BuiltinFn::kDistance:

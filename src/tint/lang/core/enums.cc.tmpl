@@ -176,6 +176,19 @@ bool HasSideEffects(BuiltinFn f) {
         case BuiltinFn::kAtomicStore:
         case BuiltinFn::kAtomicSub:
         case BuiltinFn::kAtomicXor:
+        case BuiltinFn::kBufferStore:
+        case BuiltinFn::kBufferStore2:
+        case BuiltinFn::kBufferStore4:
+        case BuiltinFn::kBufferAtomicStore:
+        case BuiltinFn::kBufferAtomicAdd:
+        case BuiltinFn::kBufferAtomicSub:
+        case BuiltinFn::kBufferAtomicMax:
+        case BuiltinFn::kBufferAtomicMin:
+        case BuiltinFn::kBufferAtomicAnd:
+        case BuiltinFn::kBufferAtomicOr:
+        case BuiltinFn::kBufferAtomicXor:
+        case BuiltinFn::kBufferAtomicExchange:
+        case BuiltinFn::kBufferAtomicCompareExchange:
         case BuiltinFn::kTextureStore:
             return true;
         default:

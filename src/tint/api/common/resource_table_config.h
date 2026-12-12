@@ -98,12 +98,24 @@ struct ResourceTableConfig {
     // (In practise, adding all bind-ful texture and sampler entries is sufficient)
     std::unordered_map<BindingPoint, ResourceType> binding_to_resource_type;
 
+    // If true, emit branchless select-based validation, single-load texture/sampler metadata checks,
+    // same-block resource lookup caching, and branchless predicated bufferLoad/2/4 (requires the
+    // backend to guarantee >= 16 readable bytes at offset 0 of every storage buffer binding).
+    bool branchless_fast_path = false;
+
+    // If true, the metadata storage buffer uses an 8-byte header followed by interleaved
+    // `array<vec2<u32>>` entries `{type_id, byte_len}` so storage_buffer lookups fetch both
+    // type_id and byte_len in a single 64-bit load (using 64u for invalid/default buffers).
+    bool interleaved_metadata = false;
+
     TINT_REFLECT(ResourceTableConfig,
                  resource_table_binding,
                  storage_buffer_binding,
                  default_binding_type_order,
                  get_sampler_index_from_metadata,
-                 binding_to_resource_type);
+                 binding_to_resource_type,
+                 branchless_fast_path,
+                 interleaved_metadata);
     TINT_REFLECT_HASH_CODE(ResourceTableConfig);
 
     bool operator==(const ResourceTableConfig&) const = default;

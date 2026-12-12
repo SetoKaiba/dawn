@@ -211,6 +211,23 @@ wgsl::BuiltinFn Convert(core::BuiltinFn fn) {
         CASE(kBufferView)
         CASE(kBufferLength)
         CASE(kBufferArrayView)
+        CASE(kBufferLoad)
+        CASE(kBufferLoad2)
+        CASE(kBufferLoad4)
+        CASE(kBufferStore)
+        CASE(kBufferStore2)
+        CASE(kBufferStore4)
+        CASE(kBufferAtomicLoad)
+        CASE(kBufferAtomicStore)
+        CASE(kBufferAtomicAdd)
+        CASE(kBufferAtomicSub)
+        CASE(kBufferAtomicMax)
+        CASE(kBufferAtomicMin)
+        CASE(kBufferAtomicAnd)
+        CASE(kBufferAtomicOr)
+        CASE(kBufferAtomicXor)
+        CASE(kBufferAtomicExchange)
+        CASE(kBufferAtomicCompareExchange)
         case core::BuiltinFn::kAddSat:  // lowered below
         case core::BuiltinFn::kMulSat:  // lowered below
         case core::BuiltinFn::kNone:

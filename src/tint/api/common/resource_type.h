@@ -80,8 +80,36 @@ enum class ResourceType : uint32_t {
     kSampler_filtering = 40,
     kSampler_non_filtering = 41,
     kSampler_comparison = 42,
+
+    kTextureStorage1d_f32_write = 43,
+    kTextureStorage1d_i32_write = 44,
+    kTextureStorage1d_u32_write = 45,
+    kTextureStorage2d_f32_write = 46,
+    kTextureStorage2d_i32_write = 47,
+    kTextureStorage2d_u32_write = 48,
+    kTextureStorage2dArray_f32_write = 49,
+    kTextureStorage2dArray_i32_write = 50,
+    kTextureStorage2dArray_u32_write = 51,
+    kTextureStorage3d_f32_write = 52,
+    kTextureStorage3d_i32_write = 53,
+    kTextureStorage3d_u32_write = 54,
+    kTextureStorage1d_f32_read_write = 55,
+    kTextureStorage1d_i32_read_write = 56,
+    kTextureStorage1d_u32_read_write = 57,
+    kTextureStorage2d_f32_read_write = 58,
+    kTextureStorage2d_i32_read_write = 59,
+    kTextureStorage2d_u32_read_write = 60,
+    kTextureStorage2dArray_f32_read_write = 61,
+    kTextureStorage2dArray_i32_read_write = 62,
+    kTextureStorage2dArray_u32_read_write = 63,
+    kTextureStorage3d_f32_read_write = 64,
+    kTextureStorage3d_i32_read_write = 65,
+    kTextureStorage3d_u32_read_write = 66,
+
+    kStorageBuffer_read = 67,
+    kStorageBuffer_read_write = 68,
 };
-TINT_REFLECT_ENUM_RANGE(tint::ResourceType, kEmpty, kSampler_comparison);
+TINT_REFLECT_ENUM_RANGE(tint::ResourceType, kEmpty, kStorageBuffer_read_write);
 
 constexpr bool IsSampler(ResourceType res_type) {
     switch (res_type) {
@@ -95,6 +123,45 @@ constexpr bool IsSampler(ResourceType res_type) {
             break;
     }
     return false;
+}
+
+constexpr bool IsStorageTexture(ResourceType res_type) {
+    switch (res_type) {
+        case ResourceType::kTextureStorage1d_f32_write:
+        case ResourceType::kTextureStorage1d_i32_write:
+        case ResourceType::kTextureStorage1d_u32_write:
+        case ResourceType::kTextureStorage2d_f32_write:
+        case ResourceType::kTextureStorage2d_i32_write:
+        case ResourceType::kTextureStorage2d_u32_write:
+        case ResourceType::kTextureStorage2dArray_f32_write:
+        case ResourceType::kTextureStorage2dArray_i32_write:
+        case ResourceType::kTextureStorage2dArray_u32_write:
+        case ResourceType::kTextureStorage3d_f32_write:
+        case ResourceType::kTextureStorage3d_i32_write:
+        case ResourceType::kTextureStorage3d_u32_write:
+        case ResourceType::kTextureStorage1d_f32_read_write:
+        case ResourceType::kTextureStorage1d_i32_read_write:
+        case ResourceType::kTextureStorage1d_u32_read_write:
+        case ResourceType::kTextureStorage2d_f32_read_write:
+        case ResourceType::kTextureStorage2d_i32_read_write:
+        case ResourceType::kTextureStorage2d_u32_read_write:
+        case ResourceType::kTextureStorage2dArray_f32_read_write:
+        case ResourceType::kTextureStorage2dArray_i32_read_write:
+        case ResourceType::kTextureStorage2dArray_u32_read_write:
+        case ResourceType::kTextureStorage3d_f32_read_write:
+        case ResourceType::kTextureStorage3d_i32_read_write:
+        case ResourceType::kTextureStorage3d_u32_read_write:
+            return true;
+
+        default:
+            break;
+    }
+    return false;
+}
+
+constexpr bool IsStorageBuffer(ResourceType res_type) {
+    return res_type == ResourceType::kStorageBuffer_read ||
+           res_type == ResourceType::kStorageBuffer_read_write;
 }
 
 }  // namespace tint

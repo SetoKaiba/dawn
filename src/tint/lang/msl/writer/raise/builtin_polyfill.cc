@@ -242,6 +242,87 @@ struct State {
                         call_worklist.push_back([this, builtin] { TextureStore(builtin); });
                         break;
 
+                    // ResourceTable storage_buffer builtins.
+                    case core::BuiltinFn::kBufferLoad:
+                        call_worklist.push_back(
+                            [this, builtin] { StorageBufferCall(builtin, msl::BuiltinFn::kBufferLoad); });
+                        break;
+                    case core::BuiltinFn::kBufferLoad2:
+                        call_worklist.push_back(
+                            [this, builtin] { StorageBufferCall(builtin, msl::BuiltinFn::kBufferLoad2); });
+                        break;
+                    case core::BuiltinFn::kBufferLoad4:
+                        call_worklist.push_back(
+                            [this, builtin] { StorageBufferCall(builtin, msl::BuiltinFn::kBufferLoad4); });
+                        break;
+                    case core::BuiltinFn::kBufferStore:
+                        call_worklist.push_back(
+                            [this, builtin] { StorageBufferCall(builtin, msl::BuiltinFn::kBufferStore); });
+                        break;
+                    case core::BuiltinFn::kBufferStore2:
+                        call_worklist.push_back(
+                            [this, builtin] { StorageBufferCall(builtin, msl::BuiltinFn::kBufferStore2); });
+                        break;
+                    case core::BuiltinFn::kBufferStore4:
+                        call_worklist.push_back(
+                            [this, builtin] { StorageBufferCall(builtin, msl::BuiltinFn::kBufferStore4); });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicLoad:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicLoad);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicStore:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicStore);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicAdd:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicAdd);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicSub:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicSub);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicMax:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicMax);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicMin:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicMin);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicAnd:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicAnd);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicOr:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicOr);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicXor:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicXor);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicExchange:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicExchange);
+                        });
+                        break;
+                    case core::BuiltinFn::kBufferAtomicCompareExchange:
+                        call_worklist.push_back([this, builtin] {
+                            StorageBufferCall(builtin, msl::BuiltinFn::kBufferAtomicCompareExchange);
+                        });
+                        break;
+
                     // Barriers.
                     case core::BuiltinFn::kStorageBarrier:
                         call_worklist.push_back(
@@ -369,6 +450,17 @@ struct State {
                 Vector<core::ir::TemplateParameter, 1>{sm_ty}, value);
         });
         construct->Destroy();
+    }
+
+    /// Replace a storage_buffer builtin call with an equivalent MSL intrinsic.
+    /// @param builtin the builtin call instruction
+    /// @param intrinsic the target MSL builtin function
+    void StorageBufferCall(core::ir::CoreBuiltinCall* builtin, msl::BuiltinFn intrinsic) {
+        auto args = Vector<core::ir::Value*, 4>{builtin->Args()};
+        auto* call = b.CallWithResult<msl::ir::BuiltinCall>(builtin->DetachResult(), intrinsic,
+                                                            std::move(args));
+        call->InsertBefore(builtin);
+        builtin->Destroy();
     }
 
     /// Replace an atomic builtin call with an equivalent MSL intrinsic.

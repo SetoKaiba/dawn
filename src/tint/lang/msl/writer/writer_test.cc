@@ -27,6 +27,8 @@
 
 #include "gmock/gmock.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
+#include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/struct.h"
 #include "src/tint/lang/msl/validate/validate.h"
 #include "src/tint/lang/msl/writer/helper_test.h"
@@ -898,6 +900,207 @@ kernel void v(const constant tint_immediate_data_struct* tint_immediate_data [[b
   uint const result = ((lhs + (*tint_module_vars.tint_immediate_data).tint_non_constant_zero) % 3u);
 }
 )");
+}
+
+TEST_F(MslWriterTest, ResourceTable_FormatlessStorageTexture_Write) {
+    auto* tex_f32 =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite, ty.f32());
+    auto* tex_i32 =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite, ty.i32());
+    auto* tex_u32 =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite, ty.u32());
+
+    auto* func = b.ComputeFunction("entry");
+    b.Append(func->Block(), [&] {
+        auto* tf = b.CallExplicit(tex_f32, core::BuiltinFn::kGetResource,
+                                  Vector<core::ir::TemplateParameter, 1>{tex_f32}, 0_u);
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, tf, b.Zero<vec2<i32>>(),
+               b.Splat<vec4<f32>>(1_f));
+
+        auto* ti = b.CallExplicit(tex_i32, core::BuiltinFn::kGetResource,
+                                  Vector<core::ir::TemplateParameter, 1>{tex_i32}, 1_u);
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, ti, b.Zero<vec2<i32>>(),
+               b.Splat<vec4<i32>>(2_i));
+
+        auto* tu = b.CallExplicit(tex_u32, core::BuiltinFn::kGetResource,
+                                  Vector<core::ir::TemplateParameter, 1>{tex_u32}, 2_u);
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, tu, b.Zero<vec2<u32>>(),
+               b.Splat<vec4<u32>>(3_u));
+        b.Return(func);
+    });
+
+    Options options;
+    options.resource_table = ResourceTableConfig{
+        .resource_table_binding = {0, 0},
+        .storage_buffer_binding = {0, 1},
+        .default_binding_type_order =
+            {
+                ResourceType::kTextureStorage2d_f32_write,
+                ResourceType::kTextureStorage2d_i32_write,
+                ResourceType::kTextureStorage2d_u32_write,
+                ResourceType::kTextureStorage2d_f32_read_write,
+                ResourceType::kTextureStorage2d_i32_read_write,
+                ResourceType::kTextureStorage2d_u32_read_write,
+            },
+        .binding_to_resource_type = {},
+    };
+    auto result = Generate(options, validate::MslVersion::kMsl_3_2);
+    ASSERT_EQ(result, Success) << result.Failure() << output_.msl;
+    EXPECT_THAT(
+        output_.msl,
+        testing::HasSubstr("struct tint_resource_table_struct_texture_storage_2d_f32_write"));
+    EXPECT_THAT(
+        output_.msl,
+        testing::HasSubstr("struct tint_resource_table_struct_texture_storage_2d_i32_write"));
+    EXPECT_THAT(
+        output_.msl,
+        testing::HasSubstr("struct tint_resource_table_struct_texture_storage_2d_u32_write"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("texture2d<float, access::write> resource;"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("texture2d<int, access::write> resource;"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("texture2d<uint, access::write> resource;"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("uint2(46u, 58u)"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("uint2(47u, 59u)"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("uint2(48u, 60u)"));
+}
+
+TEST_F(MslWriterTest, ResourceTable_FormatlessStorageTexture_ReadWrite) {
+    auto* tex_2d =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite, ty.f32());
+    auto* tex_2da = ty.storage_texture(core::type::TextureDimension::k2dArray,
+                                       core::Access::kReadWrite, ty.u32());
+
+    auto* func = b.ComputeFunction("entry");
+    b.Append(func->Block(), [&] {
+        auto* t2d = b.CallExplicit(tex_2d, core::BuiltinFn::kGetResource,
+                                   Vector<core::ir::TemplateParameter, 1>{tex_2d}, 0_u);
+        auto* v = b.Call(ty.vec4f(), core::BuiltinFn::kTextureLoad, t2d, b.Zero<vec2<i32>>());
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, t2d, b.Zero<vec2<i32>>(), v);
+
+        auto* t2da = b.CallExplicit(tex_2da, core::BuiltinFn::kGetResource,
+                                    Vector<core::ir::TemplateParameter, 1>{tex_2da}, 1_u);
+        auto* layers = b.Call(ty.u32(), core::BuiltinFn::kTextureNumLayers, t2da);
+        auto* dims = b.Call(ty.vec2u(), core::BuiltinFn::kTextureDimensions, t2da);
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, t2da, dims, layers,
+               b.Splat<vec4<u32>>(1_u));
+        b.Return(func);
+    });
+
+    Options options;
+    options.resource_table = ResourceTableConfig{
+        .resource_table_binding = {0, 0},
+        .storage_buffer_binding = {0, 1},
+        .default_binding_type_order =
+            {
+                ResourceType::kTextureStorage2d_f32_read_write,
+                ResourceType::kTextureStorage2dArray_u32_read_write,
+            },
+        .binding_to_resource_type = {},
+    };
+    auto result = Generate(options, validate::MslVersion::kMsl_3_2);
+    ASSERT_EQ(result, Success) << result.Failure() << output_.msl;
+    EXPECT_THAT(
+        output_.msl,
+        testing::HasSubstr("struct tint_resource_table_struct_texture_storage_2d_f32_read_write"));
+    EXPECT_THAT(output_.msl,
+                testing::HasSubstr(
+                    "struct tint_resource_table_struct_texture_storage_2d_array_u32_read_write"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("texture2d<float, access::read_write> resource;"));
+    EXPECT_THAT(output_.msl,
+                testing::HasSubstr("texture2d_array<uint, access::read_write> resource;"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr(".fence()"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr(".get_array_size()"));
+}
+
+TEST_F(MslWriterTest, ResourceTable_StorageBuffer_ReadAndReadWrite) {
+    auto* sb_ro = ty.storage_buffer(core::Access::kRead);
+    auto* sb_rw = ty.storage_buffer(core::Access::kReadWrite);
+
+    auto* func = b.ComputeFunction("entry");
+    b.Append(func->Block(), [&] {
+        auto* ro = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                  Vector<core::ir::TemplateParameter, 1>{sb_ro}, 0_u);
+        auto* len = b.Call(ty.u32(), core::BuiltinFn::kBufferLength, ro);
+        auto* v1 = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, ro, 0_u);
+        auto* v2 = b.Call(ty.vec2u(), core::BuiltinFn::kBufferLoad2, ro, 4_u);
+        auto* v4 = b.Call(ty.vec4u(), core::BuiltinFn::kBufferLoad4, ro, 12_u);
+
+        auto* rw = b.CallExplicit(sb_rw, core::BuiltinFn::kGetResource,
+                                  Vector<core::ir::TemplateParameter, 1>{sb_rw}, 1_u);
+        b.Call(ty.void_(), core::BuiltinFn::kBufferStore, rw, 0_u, b.Add(len, v1));
+        b.Call(ty.void_(), core::BuiltinFn::kBufferStore2, rw, 4_u, v2);
+        b.Call(ty.void_(), core::BuiltinFn::kBufferStore4, rw, 12_u, v4);
+        auto* old_add = b.Call(ty.u32(), core::BuiltinFn::kBufferAtomicAdd, rw, 0_u, 1_u);
+        auto* old_cas =
+            b.Call(ty.u32(), core::BuiltinFn::kBufferAtomicCompareExchange, rw, 0_u, old_add, 9_u);
+        b.Call(ty.void_(), core::BuiltinFn::kBufferAtomicStore, rw, 4_u, old_cas);
+        b.Return(func);
+    });
+
+    Options options;
+    options.resource_table = ResourceTableConfig{
+        .resource_table_binding = {0, 0},
+        .storage_buffer_binding = {0, 1},
+        .default_binding_type_order =
+            {
+                ResourceType::kStorageBuffer_read,
+                ResourceType::kStorageBuffer_read_write,
+            },
+        .binding_to_resource_type = {},
+    };
+    auto result = Generate(options, validate::MslVersion::kMsl_3_2);
+    ASSERT_EQ(result, Success) << result.Failure() << output_.msl;
+    EXPECT_THAT(output_.msl,
+                testing::HasSubstr("struct tint_resource_table_struct_storage_buffer_read"));
+    EXPECT_THAT(output_.msl,
+                testing::HasSubstr("struct tint_resource_table_struct_storage_buffer_read_write"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("const device uint* resource;"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("device uint* resource;"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("uint2(67u, 68u)"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("packed_uint2"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("packed_uint4"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("atomic_fetch_add_explicit"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("tint_buffer_atomic_compare_exchange"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("atomic_store_explicit"));
+}
+
+TEST_F(MslWriterTest, ResourceTable_StorageBuffer_FragmentDiscard) {
+    auto* sb_rw = ty.storage_buffer(core::Access::kReadWrite);
+
+    auto* func = b.Function("entry", ty.vec4f(), core::ir::Function::PipelineStage::kFragment);
+    func->SetReturnLocation(0);
+    auto* pos = b.FunctionParam("pos", ty.vec4f());
+    pos->SetBuiltin(core::BuiltinValue::kPosition);
+    func->SetParams({pos});
+    b.Append(func->Block(), [&] {
+        auto* rw = b.CallExplicit(sb_rw, core::BuiltinFn::kGetResource,
+                                  Vector<core::ir::TemplateParameter, 1>{sb_rw}, 0_u);
+        auto* x = b.Swizzle(ty.f32(), pos, {0});
+        auto* cond = b.LessThan(x, 0_f);
+        auto* if_inst = b.If(cond);
+        b.Append(if_inst->True(), [&] {
+            b.Discard();
+            b.ExitIf(if_inst);
+        });
+        auto* v = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, rw, 0_u);
+        b.Call(ty.void_(), core::BuiltinFn::kBufferStore, rw, 4_u, v);
+        b.Return(func, b.Splat<vec4<f32>>(1_f));
+    });
+
+    Options options;
+    options.resource_table = ResourceTableConfig{
+        .resource_table_binding = {0, 0},
+        .storage_buffer_binding = {0, 1},
+        .default_binding_type_order =
+            {
+                ResourceType::kStorageBuffer_read,
+                ResourceType::kStorageBuffer_read_write,
+            },
+        .binding_to_resource_type = {},
+    };
+    auto result = Generate(options, validate::MslVersion::kMsl_3_2);
+    ASSERT_EQ(result, Success) << result.Failure() << output_.msl;
+    EXPECT_THAT(output_.msl, testing::HasSubstr("discard_fragment()"));
+    EXPECT_THAT(output_.msl, testing::HasSubstr("device uint* resource;"));
 }
 
 }  // namespace

@@ -89,6 +89,8 @@ enum class Command : uint32_t {
     SetIndexBuffer,
     SetVertexBuffer,
     SetResourceTable,
+    SetResourceTableUsage,
+    SetResourceTableBufferUsage,
     WriteBuffer,
     WriteTimestamp,
 };
@@ -452,6 +454,24 @@ struct SetResourceTableCmd {
     ~SetResourceTableCmd();
 
     Ref<ResourceTableBase> table;
+};
+
+struct SetResourceTableUsageCmd {
+    SetResourceTableUsageCmd();
+    ~SetResourceTableUsageCmd();
+
+    Ref<ResourceTableBase> table;
+    Ref<TextureBase> texture;
+    wgpu::ResourceTableUsage usage = wgpu::ResourceTableUsage::ReadOnly;
+};
+
+struct SetResourceTableBufferUsageCmd {
+    SetResourceTableBufferUsageCmd();
+    ~SetResourceTableBufferUsageCmd();
+
+    Ref<ResourceTableBase> table;
+    Ref<BufferBase> buffer;
+    wgpu::ResourceTableUsage usage = wgpu::ResourceTableUsage::ReadOnly;
 };
 
 struct WriteBufferCmd {

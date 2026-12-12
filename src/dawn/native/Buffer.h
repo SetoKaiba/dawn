@@ -33,8 +33,10 @@
 #include <memory>
 #include <utility>
 
+#include "absl/container/flat_hash_set.h"
 #include "partition_alloc/pointers/raw_ptr.h"
 #include "src/dawn/common/FutureUtils.h"
+#include "src/dawn/common/WeakRef.h"
 #include "src/dawn/native/DeviceGuard.h"
 #include "src/dawn/native/Error.h"
 #include "src/dawn/native/Forward.h"
@@ -218,6 +220,10 @@ class BufferBase : public SharedResource, public WeakRefSupport<BufferBase> {
 
     BufferState GetState() const;
 
+    // ResourceTable tracking, mirrored from TextureBase.
+    void AddResourceTableUse(ResourceTableBase* table);
+    void RemoveResourceTableUse(ResourceTableBase* table);
+
   protected:
     BufferBase(DeviceBase* device, const UnpackedPtr<BufferDescriptor>& descriptor);
     BufferBase(DeviceBase* device, const BufferDescriptor* descriptor, ObjectBase::ErrorTag tag);
@@ -353,6 +359,9 @@ class BufferBase : public SharedResource, public WeakRefSupport<BufferBase> {
     // GetAllocatedSize() bytes instead of only GetSize() bytes so that the padding bytes may be
     // initialized.
     RawSpan<std::byte> mMappedRange;
+
+    void MarkDestroyedInResourceTables();
+    absl::flat_hash_set<WeakRef<ResourceTableBase>> mResourceTableUses;
 };
 
 }  // namespace dawn::native

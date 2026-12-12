@@ -361,14 +361,22 @@ MaybeError ResourceTable::UpdateMetadataBuffer(CommandRecordingContext* recordin
 
             // Record a CopyBufferRegion for each update
             // TODO(crbug.com/473354062): reduce number of calls by copying contiguous regions
+            const uint32_t typeIdSectionEndOffset =
+                sizeof(uint32_t) * (1 + uint32_t{GetSizeWithDefaultResources()});
             for (auto [i, update] : Enumerate(updates)) {
-                DAWN_ASSERT((update.data & 0xFFFF0000) == 0);  // Only low 16 bits used for type id
-                if (SamplerIndex samplerIndex = mSlotToSamplerIndex[update.slot];
-                    samplerIndex != kInvalidSamplerIndex) {
-                    // Store sampler index in high 16 bits, type id in low 16 bits
-                    stagedData[i] = update.data | (uint32_t{samplerIndex} << 16);
+                if (update.offset < typeIdSectionEndOffset) {
+                    DAWN_ASSERT((update.data & 0xFFFF0000) ==
+                                0);  // Only low 16 bits used for type id
+                    if (SamplerIndex samplerIndex = mSlotToSamplerIndex[update.slot];
+                        samplerIndex != kInvalidSamplerIndex) {
+                        // Store sampler index in high 16 bits, type id in low 16 bits
+                        stagedData[i] = update.data | (uint32_t{samplerIndex} << 16);
+                    } else {
+                        stagedData[i] = update.data;  // Copy to staged
+                    }
                 } else {
-                    stagedData[i] = update.data;  // Copy to staged
+                    // Byte size section stores full 32-bit byte length.
+                    stagedData[i] = update.data;
                 }
 
                 // Copy staged to metadata buffer
@@ -441,6 +449,10 @@ MaybeError ResourceTable::UpdateResourceBindings(const std::vector<ResourceDiff>
 
                 // Update the table entry
                 mSlotToSamplerIndex[diff.slot] = samplerIndex;
+                return {};
+            },
+            [&](const BufferBinding&) -> MaybeError {
+                // Storage buffers in D3D12 ResourceTable are not yet implemented.
                 return {};
             }));
     }

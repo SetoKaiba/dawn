@@ -27,11 +27,13 @@
 
 #include "src/tint/lang/core/ir/transform/resource_table.h"
 
+#include "gmock/gmock.h"
 #include "src/tint/lang/core/enums.h"
 #include "src/tint/lang/core/ir/transform/helper_test.h"
 #include "src/tint/lang/core/type/resource_table.h"
 #include "src/tint/lang/core/type/resource_type.h"
 #include "src/tint/lang/core/type/sampled_texture.h"  // IWYU pragma: export
+#include "src/tint/lang/core/type/storage_buffer.h"   // IWYU pragma: export
 #include "src/tint/lang/core/type/storage_texture.h"  // IWYU pragma: export
 
 using namespace tint::core::fluent_types;     // NOLINT
@@ -1887,6 +1889,634 @@ $B1: {  # root
         },
         &helper);
     EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_ResourceTableTest, HasResource_StorageTexture_Write) {
+    auto* texture_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite, ty.f32());
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        b.Let("t", b.CallExplicit(ty.bool_(), core::BuiltinFn::kHasResource,
+                                  Vector<TemplateParameter, 1>{texture_ty}, 2_u));
+        b.Return(func);
+    });
+
+    auto* src = R"(
+%foo = func():void {
+  $B1: {
+    %2:bool = hasResource<texture_storage_2d<f32, write>> 2u
+    %t:bool = let %2
+    ret
+  }
+}
+)";
+
+    auto* expect = R"(
+tint_resource_table_metadata_struct = struct @align(4) {
+  array_length:u32 @offset(0)
+  bindings:array<u32> @offset(4)
+}
+
+$B1: {  # root
+  %1:ptr<handle, resource_table<texture_storage_2d<f32, write>>, read> = var undef @binding_point(0, 1)
+  %2:ptr<handle, resource_table<texture_storage_2d<f32, read_write>>, read> = var undef @binding_point(0, 1)
+  %tint_resource_table_metadata:ptr<storage, tint_resource_table_metadata_struct, read> = var undef @binding_point(1, 2)
+}
+
+%foo = func():void {
+  $B2: {
+    %tint_storage_metadata_length:ptr<storage, u32, read> = access %tint_resource_table_metadata, 0u
+    %6:u32 = load %tint_storage_metadata_length
+    %7:bool = lt 2u, %6
+    %8:bool = if %7 [t: $B3, f: $B4] {  # if_1
+      $B3: {  # true
+        %9:ptr<storage, u32, read> = access %tint_resource_table_metadata, 1u, 2u
+        %10:u32 = load %9
+        %11:vec2<u32> = construct %10
+        %12:vec2<bool> = eq %11, vec2<u32>(46u, 58u)
+        %13:bool = any %12
+        exit_if %13  # if_1
+      }
+      $B4: {  # false
+        exit_if false  # if_1
+      }
+    }
+    %t:bool = let %8
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTextureStorage2d_f32_write,
+                    ResourceType::kTextureStorage2d_f32_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_ResourceTableTest, HasResource_StorageTexture_ReadWrite) {
+    auto* texture_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite, ty.u32());
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        b.Let("t", b.CallExplicit(ty.bool_(), core::BuiltinFn::kHasResource,
+                                  Vector<TemplateParameter, 1>{texture_ty}, 1_u));
+        b.Return(func);
+    });
+
+    auto* src = R"(
+%foo = func():void {
+  $B1: {
+    %2:bool = hasResource<texture_storage_2d<u32, read_write>> 1u
+    %t:bool = let %2
+    ret
+  }
+}
+)";
+
+    auto* expect = R"(
+tint_resource_table_metadata_struct = struct @align(4) {
+  array_length:u32 @offset(0)
+  bindings:array<u32> @offset(4)
+}
+
+$B1: {  # root
+  %1:ptr<handle, resource_table<texture_storage_2d<u32, read_write>>, read> = var undef @binding_point(0, 1)
+  %tint_resource_table_metadata:ptr<storage, tint_resource_table_metadata_struct, read> = var undef @binding_point(1, 2)
+}
+
+%foo = func():void {
+  $B2: {
+    %tint_storage_metadata_length:ptr<storage, u32, read> = access %tint_resource_table_metadata, 0u
+    %5:u32 = load %tint_storage_metadata_length
+    %6:bool = lt 1u, %5
+    %7:bool = if %6 [t: $B3, f: $B4] {  # if_1
+      $B3: {  # true
+        %8:ptr<storage, u32, read> = access %tint_resource_table_metadata, 1u, 1u
+        %9:u32 = load %8
+        %10:bool = eq %9, 60u
+        exit_if %10  # if_1
+      }
+      $B4: {  # false
+        exit_if false  # if_1
+      }
+    }
+    %t:bool = let %7
+    ret
+  }
+}
+)";
+
+    EXPECT_EQ(src, str());
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTextureStorage2d_u32_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+    EXPECT_EQ(expect, str());
+}
+
+TEST_F(IR_ResourceTableTest, GetResource_StorageTexture_StoreAndLoad) {
+    auto* tex_w_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kWrite, ty.f32());
+    auto* tex_rw_ty =
+        ty.storage_texture(core::type::TextureDimension::k2d, core::Access::kReadWrite, ty.i32());
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* tw = b.CallExplicit(tex_w_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{tex_w_ty}, 0_u);
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, tw, b.Zero<vec2<i32>>(),
+               b.Splat<vec4<f32>>(1_f));
+        auto* trw = b.CallExplicit(tex_rw_ty, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{tex_rw_ty}, 1_u);
+        auto* loaded =
+            b.Call(ty.vec4i(), core::BuiltinFn::kTextureLoad, trw, b.Zero<vec2<i32>>());
+        b.Call(ty.void_(), core::BuiltinFn::kTextureStore, trw, b.Zero<vec2<i32>>(), loaded);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTextureStorage2d_f32_write,
+                    ResourceType::kTextureStorage2d_f32_read_write,
+                    ResourceType::kTextureStorage2d_i32_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+
+    EXPECT_THAT(str(), testing::HasSubstr("vec2<u32>(46u, 58u)"));
+    EXPECT_THAT(str(), testing::HasSubstr(", 59u"));
+    EXPECT_THAT(str(), testing::HasSubstr("textureStore"));
+    EXPECT_THAT(str(), testing::HasSubstr("textureLoad"));
+}
+
+TEST_F(IR_ResourceTableTest, GetResource_StorageBuffer_Read_HoistedAndConvertsFrom) {
+    auto* sb_ro = ty.storage_buffer(core::Access::kRead);
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* buf = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{sb_ro}, 3_u);
+        auto* len = b.Call(ty.u32(), core::BuiltinFn::kBufferLength, buf);
+        auto* a = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, buf, 0_u);
+        auto* b4 = b.Call(ty.vec4u(), core::BuiltinFn::kBufferLoad4, buf, 16_u);
+        b.Let("out_len", len);
+        b.Let("out_a", a);
+        b.Let("out_b4", b4);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+
+    std::string result = str();
+    // ConvertsFrom: storage_buffer<read> accepts both 67u (read) and 68u (read_write).
+    EXPECT_THAT(result, testing::HasSubstr("vec2<u32>(67u, 68u)"));
+    // Hoisted ONCE per getResource handle: only one item_idx and one buffer_byte_len!
+    size_t first_item_idx = result.find("%item_idx:u32");
+    ASSERT_NE(first_item_idx, std::string::npos) << result;
+    EXPECT_EQ(result.find("%item_idx:u32", first_item_idx + 1), std::string::npos) << result;
+    size_t first_byte_len = result.find("%buffer_byte_len:u32");
+    ASSERT_NE(first_byte_len, std::string::npos) << result;
+    EXPECT_EQ(result.find("%buffer_byte_len:u32", first_byte_len + 1), std::string::npos) << result;
+    // Overflow-safe bounds checks for width 4 and width 16.
+    EXPECT_THAT(result, testing::HasSubstr("gte %buffer_byte_len, 4u"));
+    EXPECT_THAT(result, testing::HasSubstr("sub %buffer_byte_len, 4u"));
+    EXPECT_THAT(result, testing::HasSubstr("gte %buffer_byte_len, 16u"));
+    EXPECT_THAT(result, testing::HasSubstr("sub %buffer_byte_len, 16u"));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad4 "));
+}
+
+TEST_F(IR_ResourceTableTest, GetResource_StorageBuffer_ReadWrite_StoreAndAtomics) {
+    auto* sb_rw = ty.storage_buffer(core::Access::kReadWrite);
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* buf = b.CallExplicit(sb_rw, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{sb_rw}, 2_u);
+        b.Call(ty.void_(), core::BuiltinFn::kBufferStore2, buf, 4_u, b.Splat<vec2<u32>>(7_u));
+        auto* old_add = b.Call(ty.u32(), core::BuiltinFn::kBufferAtomicAdd, buf, 0_u, 1_u);
+        auto* old_cas =
+            b.Call(ty.u32(), core::BuiltinFn::kBufferAtomicCompareExchange, buf, 0_u, old_add, 9_u);
+        b.Let("old_cas", old_cas);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+        },
+        &helper);
+
+    std::string result = str();
+    // Exact match: storage_buffer<read_write> matches ONLY 68u.
+    EXPECT_THAT(result, testing::HasSubstr(", 68u"));
+    EXPECT_THAT(result, testing::Not(testing::HasSubstr("vec2<u32>(67u, 68u)")));
+    EXPECT_THAT(result, testing::HasSubstr("bufferStore2 "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferAtomicAdd "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferAtomicCompareExchange "));
+}
+
+TEST_F(IR_ResourceTableTest, BranchlessFastPath_StorageBufferLoadsAreBranchlessAndHoisted) {
+    auto* sb_ro = ty.storage_buffer(core::Access::kRead);
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* buf = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{sb_ro}, 1_u);
+        auto* v1 = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, buf, 0_u);
+        auto* v2 = b.Call(ty.vec2u(), core::BuiltinFn::kBufferLoad2, buf, 4_u);
+        auto* v4 = b.Call(ty.vec4u(), core::BuiltinFn::kBufferLoad4, buf, 16_u);
+        b.Let("v1", v1);
+        b.Let("v2", v2);
+        b.Let("v4", v4);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+            .branchless_fast_path = true,
+        },
+        &helper);
+
+    std::string result = str();
+    EXPECT_THAT(result, testing::Not(testing::HasSubstr("if ")));
+    EXPECT_THAT(result, testing::HasSubstr("select "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad2 "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad4 "));
+}
+
+TEST_F(IR_ResourceTableTest, BranchlessFastPath_SampledSameBlockCSE) {
+    auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
+    auto* samp_ty = ty.sampler();
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* t1 = b.CallExplicit(tex_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{tex_ty}, 1_u);
+        auto* s1 = b.CallExplicit(samp_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{samp_ty}, 2_u);
+        auto* a = b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleLevel, t1, s1,
+                         b.Splat<vec2<f32>>(0.25_f), 0.0_f);
+        auto* t2 = b.CallExplicit(tex_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{tex_ty}, 1_u);
+        auto* s2 = b.CallExplicit(samp_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{samp_ty}, 2_u);
+        auto* c = b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleLevel, t2, s2,
+                         b.Splat<vec2<f32>>(0.75_f), 0.0_f);
+        b.Let("a", a);
+        b.Let("c", c);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTexture2d_f32_unfilterable,
+                    ResourceType::kTexture2d_f32_filterable,
+                    ResourceType::kSampler_filtering,
+                    ResourceType::kSampler_non_filtering,
+                },
+            .binding_to_resource_type = {},
+            .branchless_fast_path = true,
+        },
+        &helper);
+
+    std::string result = str();
+    // Same-block CSE: only ONE metadata load for texture slot 1 and ONE for sampler slot 2
+    // (instead of 4 without CSE).
+    size_t count = 0;
+    size_t pos = 0;
+    const std::string needle = "= access %tint_resource_table_metadata, 1u,";
+    while ((pos = result.find(needle, pos)) != std::string::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    EXPECT_EQ(count, 2u);
+    EXPECT_THAT(result, testing::HasSubstr("texture_sampler_combo_valid:bool = or "));
+}
+
+TEST_F(IR_ResourceTableTest, BranchlessFastPath_StorageBufferCSEAndHoistedApiLen) {
+    auto* sb_ro = ty.storage_buffer(core::Access::kRead);
+
+    auto* func = b.Function("foo", ty.void_());
+    b.Append(func->Block(), [&] {
+        auto* b1 = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{sb_ro}, 1_u);
+        auto* v1 = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, b1, 0_u);
+        auto* b2 = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{sb_ro}, 1_u);
+        auto* v2 = b.Call(ty.vec4u(), core::BuiltinFn::kBufferLoad4, b2, 16_u);
+        b.Let("v1", v1);
+        b.Let("v2", v2);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+            .branchless_fast_path = true,
+        },
+        &helper);
+
+    std::string result = str();
+    // Only ONE api_len load (access %tint_resource_table_metadata, 0u) and ONE slot lookup.
+    size_t api_len_loads = 0;
+    size_t pos = 0;
+    const std::string len_needle = "= access %tint_resource_table_metadata, 0u";
+    while ((pos = result.find(len_needle, pos)) != std::string::npos) {
+        ++api_len_loads;
+        pos += len_needle.size();
+    }
+    EXPECT_EQ(api_len_loads, 1u);
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad "));
+    EXPECT_THAT(result, testing::HasSubstr("bufferLoad4 "));
+}
+
+TEST_F(IR_ResourceTableTest, BranchlessFastPath_CanonicalAddSamplerCSE) {
+    auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
+    auto* samp_ty = ty.sampler();
+
+    auto* samp_idx = b.FunctionParam("samp_idx", ty.u32());
+    auto* func = b.Function("foo", ty.void_());
+    func->SetParams({samp_idx});
+    b.Append(func->Block(), [&] {
+        auto* t1 = b.CallExplicit(tex_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{tex_ty}, 1_u);
+        auto* s_slot1 = b.Add(samp_idx, 32768_u);
+        auto* s1 = b.CallExplicit(samp_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{samp_ty}, s_slot1);
+        auto* a = b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleLevel, t1, s1,
+                         b.Splat<vec2<f32>>(0.25_f), 0.0_f);
+        auto* t2 = b.CallExplicit(tex_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{tex_ty}, 2_u);
+        auto* s_slot2 = b.Add(32768_u, samp_idx);
+        auto* s2 = b.CallExplicit(samp_ty, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{samp_ty}, s_slot2);
+        auto* c = b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleLevel, t2, s2,
+                         b.Splat<vec2<f32>>(0.75_f), 0.0_f);
+        b.Let("a", a);
+        b.Let("c", c);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTexture2d_f32_unfilterable,
+                    ResourceType::kTexture2d_f32_filterable,
+                    ResourceType::kSampler_filtering,
+                    ResourceType::kSampler_non_filtering,
+                },
+            .binding_to_resource_type = {},
+            .branchless_fast_path = true,
+        },
+        &helper);
+
+    std::string result = str();
+    // 1 deduplicated canonical Add(samp_idx, 32768u) sampler + 2 textures = 3 metadata loads.
+    size_t count = 0;
+    size_t pos = 0;
+    const std::string needle = "= access %tint_resource_table_metadata, 1u,";
+    while ((pos = result.find(needle, pos)) != std::string::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    EXPECT_EQ(count, 3u) << result;
+}
+
+TEST_F(IR_ResourceTableTest, BranchlessFastPath_CanonicalShiftAddStorageBufferCSE) {
+    auto* sb_ro = ty.storage_buffer(core::Access::kRead);
+
+    auto* raw_ptr = b.FunctionParam("raw_ptr", ty.u32());
+    auto* func = b.Function("foo", ty.void_());
+    func->SetParams({raw_ptr});
+    b.Append(func->Block(), [&] {
+        auto* sh1 = b.ShiftRight(raw_ptr, 27_u);
+        auto* slot1 = b.Add(65280_u, sh1);
+        auto* b1 = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{sb_ro}, slot1);
+        auto* v1 = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, b1, 0_u);
+        auto* sh2 = b.ShiftRight(raw_ptr, 27_u);
+        auto* slot2 = b.Add(sh2, 65280_u);
+        auto* b2 = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                  Vector<TemplateParameter, 1>{sb_ro}, slot2);
+        auto* v2 = b.Call(ty.vec4u(), core::BuiltinFn::kBufferLoad4, b2, 16_u);
+        b.Let("v1", v1);
+        b.Let("v2", v2);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+            .branchless_fast_path = true,
+        },
+        &helper);
+
+    std::string result = str();
+    // Canonical (raw_ptr >> 27u) + 65280u CSE: only ONE byte_len load.
+    size_t byte_len_loads = 0;
+    size_t pos = 0;
+    const std::string needle = "%buffer_byte_len:u32";
+    while ((pos = result.find(needle, pos)) != std::string::npos) {
+        ++byte_len_loads;
+        pos += needle.size();
+    }
+    EXPECT_EQ(byte_len_loads, 1u) << result;
+}
+
+TEST_F(IR_ResourceTableTest, BranchlessFastPath_InterleavedMetadataSingleLoad) {
+    auto* sb_ro = ty.storage_buffer(core::Access::kRead);
+
+    auto* slot = b.FunctionParam("slot", ty.u32());
+    auto* func = b.Function("foo", ty.void_());
+    func->SetParams({slot});
+    b.Append(func->Block(), [&] {
+        auto* buf = b.CallExplicit(sb_ro, core::BuiltinFn::kGetResource,
+                                   Vector<TemplateParameter, 1>{sb_ro}, slot);
+        auto* v1 = b.Call(ty.u32(), core::BuiltinFn::kBufferLoad, buf, 0_u);
+        auto* len = b.Call(ty.u32(), core::BuiltinFn::kBufferLength, buf);
+        b.Let("v1", v1);
+        b.Let("len", len);
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kStorageBuffer_read,
+                    ResourceType::kStorageBuffer_read_write,
+                },
+            .binding_to_resource_type = {},
+            .branchless_fast_path = true,
+            .interleaved_metadata = true,
+        },
+        &helper);
+
+    std::string result = str();
+    EXPECT_NE(result.find("bindings:array<vec2<u32>>"), std::string::npos) << result;
+    EXPECT_NE(result.find("select 64u,"), std::string::npos) << result;
+    // Exactly ONE metadata bindings access (combined vec2<u32> load for type_id + byte_len).
+    size_t count = 0;
+    size_t pos = 0;
+    const std::string needle = "= access %tint_resource_table_metadata, 1u,";
+    while ((pos = result.find(needle, pos)) != std::string::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    EXPECT_EQ(count, 1u) << result;
+}
+
+TEST_F(IR_ResourceTableTest, BranchlessFastPath_DominatingSamplerPreResolvedAcrossBranches) {
+    auto* tex_ty = ty.sampled_texture(core::type::TextureDimension::k2d, ty.f32());
+    auto* samp_ty = ty.sampler();
+
+    auto* cond1 = b.FunctionParam("c1", ty.bool_());
+    auto* cond2 = b.FunctionParam("c2", ty.bool_());
+    auto* t0_idx = b.FunctionParam("t0", ty.u32());
+    auto* t1_idx = b.FunctionParam("t1", ty.u32());
+    auto* s_idx = b.FunctionParam("s", ty.u32());
+    auto* func = b.Function("foo", ty.void_());
+    func->SetParams({cond1, cond2, t0_idx, t1_idx, s_idx});
+    b.Append(func->Block(), [&] {
+        auto* samp = b.CallExplicit(samp_ty, core::BuiltinFn::kGetResource,
+                                    Vector<TemplateParameter, 1>{samp_ty}, s_idx);
+        auto* if1 = b.If(cond1);
+        b.Append(if1->True(), [&] {
+            auto* t0 = b.CallExplicit(tex_ty, core::BuiltinFn::kGetResource,
+                                      Vector<TemplateParameter, 1>{tex_ty}, t0_idx);
+            auto* r0 = b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleLevel, t0, samp,
+                              b.Splat<vec2<f32>>(0.5_f), 0.0_f);
+            b.Let("r0", r0);
+            b.ExitIf(if1);
+        });
+        auto* if2 = b.If(cond2);
+        b.Append(if2->True(), [&] {
+            auto* t1 = b.CallExplicit(tex_ty, core::BuiltinFn::kGetResource,
+                                      Vector<TemplateParameter, 1>{tex_ty}, t1_idx);
+            auto* r1 = b.Call(ty.vec4f(), core::BuiltinFn::kTextureSampleLevel, t1, samp,
+                              b.Splat<vec2<f32>>(0.5_f), 0.0_f);
+            b.Let("r1", r1);
+            b.ExitIf(if2);
+        });
+        b.Return(func);
+    });
+
+    Helper helper;
+    Run(ResourceTable,
+        ResourceTableConfig{
+            .resource_table_binding = {0, 1},
+            .storage_buffer_binding = {1, 2},
+            .default_binding_type_order =
+                {
+                    ResourceType::kTexture2d_f32_unfilterable,
+                    ResourceType::kTexture2d_f32_filterable,
+                    ResourceType::kSampler_filtering,
+                    ResourceType::kSampler_non_filtering,
+                },
+            .binding_to_resource_type = {},
+            .branchless_fast_path = true,
+            .interleaved_metadata = true,
+        },
+        &helper);
+
+    std::string result = str();
+    // 1 pre-resolved dominating sampler + 2 textures across sibling if-blocks = 3 metadata loads.
+    size_t count = 0;
+    size_t pos = 0;
+    const std::string needle = "= access %tint_resource_table_metadata, 1u,";
+    while ((pos = result.find(needle, pos)) != std::string::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    EXPECT_EQ(count, 3u) << result;
 }
 
 }  // namespace

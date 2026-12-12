@@ -74,10 +74,13 @@ ResultOrValError<UnpackedPtr<RenderBundleEncoderDescriptor>> ValidateRenderBundl
     DAWN_TRY_ASSIGN(unpacked, ValidateAndUnpack(descriptor));
 
     if (auto* rt = unpacked.Get<RenderBundleEncoderResourceTable>()) {
-        DAWN_INVALID_IF(rt->usesResourceTable &&
-                            !device->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable),
-                        "Resource table used without the %s feature enabled.",
-                        wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable);
+        DAWN_INVALID_IF(
+            rt->usesResourceTable &&
+                !device->HasFeature(Feature::ChromiumExperimentalSamplingResourceTable) &&
+                !device->HasFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable),
+            "Resource table used without the %s or %s feature enabled.",
+            wgpu::FeatureName::ChromiumExperimentalSamplingResourceTable,
+            wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable);
     }
 
     DAWN_INVALID_IF(!IsValidSampleCount(descriptor->sampleCount),

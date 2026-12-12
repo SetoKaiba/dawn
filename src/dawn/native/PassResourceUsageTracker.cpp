@@ -231,6 +231,10 @@ void SyncScopeUsageTracker::SetUsedResourceTable(ResourceTableBase* table) {
     mUsedResourceTable = table;
 }
 
+void SyncScopeUsageTracker::MarkResourceTableTexturesUsed() {
+    mResourceTableTexturesUsed = true;
+}
+
 SyncScopeResourceUsage SyncScopeUsageTracker::AcquireSyncScopeUsage() {
     SyncScopeResourceUsage result;
     result.buffers.reserve(mBufferSyncInfos.size());
@@ -258,6 +262,8 @@ SyncScopeResourceUsage SyncScopeUsageTracker::AcquireSyncScopeUsage() {
     if (auto table = mUsedResourceTable) {
         result.resourceTable = table;
     }
+    result.usesResourceTableTextures = mResourceTableTexturesUsed;
+    mResourceTableTexturesUsed = false;
     mUsedResourceTable = nullptr;
 
     return result;

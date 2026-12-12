@@ -38,6 +38,7 @@
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/reference.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/subgroup_matrix.h"
 #include "src/tint/lang/core/type/type.h"
@@ -124,6 +125,7 @@ void Validator::CheckType(const core::type::Type* root, std::function<diag::Diag
                 return CheckMultisampledTexture(ms, diag);
             },
             [&](const core::type::StorageTexture* s) { return CheckStorageTexture(s, diag); },
+            [&](const core::type::StorageBuffer* sb) { return CheckStorageBuffer(sb, diag); },
             [&](const core::type::InputAttachment* i) { return CheckInputAttachment(i, diag); },
             [&](const core::type::SubgroupMatrix* m) {
                 return CheckSubgroupMatrix(m, diag, addrspace);
@@ -624,6 +626,34 @@ bool Validator::CheckStorageTexture(const core::type::StorageTexture* storage,
             return false;
         default:
             break;
+    }
+    if (storage->TexelFormat() == core::TexelFormat::kUndefined) {
+        if (!storage->Type() ||
+            !storage->Type()->IsAnyOf<core::type::F32, core::type::I32, core::type::U32>()) {
+            auto& d = diag() << "invalid format-less storage texture sample type: ";
+            if (storage->Type()) {
+                d << NameOf(storage->Type());
+            } else {
+                d << "null";
+            }
+            return false;
+        }
+        if (storage->Access() != core::Access::kWrite &&
+            storage->Access() != core::Access::kReadWrite) {
+            diag() << "invalid format-less storage texture access mode: "
+                   << style::Literal(ToString(storage->Access()));
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Validator::CheckStorageBuffer(const core::type::StorageBuffer* storage,
+                                   std::function<diag::Diagnostic&()>& diag) {
+    if (storage->Access() != core::Access::kRead &&
+        storage->Access() != core::Access::kReadWrite) {
+        diag() << "invalid storage_buffer access mode: " << style::Literal(ToString(storage->Access()));
+        return false;
     }
     return true;
 }

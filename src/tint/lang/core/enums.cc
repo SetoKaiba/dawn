@@ -661,6 +661,9 @@ BuiltinType ParseBuiltinType(std::string_view str) {
     if (str == "sampler_comparison") {
         return BuiltinType::kSamplerComparison;
     }
+    if (str == "storage_buffer") {
+        return BuiltinType::kStorageBuffer;
+    }
     if (str == "subgroup_matrix_left") {
         return BuiltinType::kSubgroupMatrixLeft;
     }
@@ -919,6 +922,8 @@ std::string_view ToString(BuiltinType value) {
             return "sampler";
         case BuiltinType::kSamplerComparison:
             return "sampler_comparison";
+        case BuiltinType::kStorageBuffer:
+            return "storage_buffer";
         case BuiltinType::kSubgroupMatrixLeft:
             return "subgroup_matrix_left";
         case BuiltinType::kSubgroupMatrixResult:
@@ -1884,6 +1889,57 @@ BuiltinFn ParseBuiltinFn(std::string_view name) {
     if (name == "getResource") {
         return BuiltinFn::kGetResource;
     }
+    if (name == "bufferLoad") {
+        return BuiltinFn::kBufferLoad;
+    }
+    if (name == "bufferLoad2") {
+        return BuiltinFn::kBufferLoad2;
+    }
+    if (name == "bufferLoad4") {
+        return BuiltinFn::kBufferLoad4;
+    }
+    if (name == "bufferStore") {
+        return BuiltinFn::kBufferStore;
+    }
+    if (name == "bufferStore2") {
+        return BuiltinFn::kBufferStore2;
+    }
+    if (name == "bufferStore4") {
+        return BuiltinFn::kBufferStore4;
+    }
+    if (name == "bufferAtomicLoad") {
+        return BuiltinFn::kBufferAtomicLoad;
+    }
+    if (name == "bufferAtomicStore") {
+        return BuiltinFn::kBufferAtomicStore;
+    }
+    if (name == "bufferAtomicAdd") {
+        return BuiltinFn::kBufferAtomicAdd;
+    }
+    if (name == "bufferAtomicSub") {
+        return BuiltinFn::kBufferAtomicSub;
+    }
+    if (name == "bufferAtomicMax") {
+        return BuiltinFn::kBufferAtomicMax;
+    }
+    if (name == "bufferAtomicMin") {
+        return BuiltinFn::kBufferAtomicMin;
+    }
+    if (name == "bufferAtomicAnd") {
+        return BuiltinFn::kBufferAtomicAnd;
+    }
+    if (name == "bufferAtomicOr") {
+        return BuiltinFn::kBufferAtomicOr;
+    }
+    if (name == "bufferAtomicXor") {
+        return BuiltinFn::kBufferAtomicXor;
+    }
+    if (name == "bufferAtomicExchange") {
+        return BuiltinFn::kBufferAtomicExchange;
+    }
+    if (name == "bufferAtomicCompareExchange") {
+        return BuiltinFn::kBufferAtomicCompareExchange;
+    }
     return BuiltinFn::kNone;
 }
 
@@ -2217,6 +2273,40 @@ const char* str(BuiltinFn i) {
             return "hasResource";
         case BuiltinFn::kGetResource:
             return "getResource";
+        case BuiltinFn::kBufferLoad:
+            return "bufferLoad";
+        case BuiltinFn::kBufferLoad2:
+            return "bufferLoad2";
+        case BuiltinFn::kBufferLoad4:
+            return "bufferLoad4";
+        case BuiltinFn::kBufferStore:
+            return "bufferStore";
+        case BuiltinFn::kBufferStore2:
+            return "bufferStore2";
+        case BuiltinFn::kBufferStore4:
+            return "bufferStore4";
+        case BuiltinFn::kBufferAtomicLoad:
+            return "bufferAtomicLoad";
+        case BuiltinFn::kBufferAtomicStore:
+            return "bufferAtomicStore";
+        case BuiltinFn::kBufferAtomicAdd:
+            return "bufferAtomicAdd";
+        case BuiltinFn::kBufferAtomicSub:
+            return "bufferAtomicSub";
+        case BuiltinFn::kBufferAtomicMax:
+            return "bufferAtomicMax";
+        case BuiltinFn::kBufferAtomicMin:
+            return "bufferAtomicMin";
+        case BuiltinFn::kBufferAtomicAnd:
+            return "bufferAtomicAnd";
+        case BuiltinFn::kBufferAtomicOr:
+            return "bufferAtomicOr";
+        case BuiltinFn::kBufferAtomicXor:
+            return "bufferAtomicXor";
+        case BuiltinFn::kBufferAtomicExchange:
+            return "bufferAtomicExchange";
+        case BuiltinFn::kBufferAtomicCompareExchange:
+            return "bufferAtomicCompareExchange";
     }
     return "<unknown>";
 }
@@ -2296,6 +2386,19 @@ bool HasSideEffects(BuiltinFn f) {
         case BuiltinFn::kAtomicStore:
         case BuiltinFn::kAtomicSub:
         case BuiltinFn::kAtomicXor:
+        case BuiltinFn::kBufferStore:
+        case BuiltinFn::kBufferStore2:
+        case BuiltinFn::kBufferStore4:
+        case BuiltinFn::kBufferAtomicStore:
+        case BuiltinFn::kBufferAtomicAdd:
+        case BuiltinFn::kBufferAtomicSub:
+        case BuiltinFn::kBufferAtomicMax:
+        case BuiltinFn::kBufferAtomicMin:
+        case BuiltinFn::kBufferAtomicAnd:
+        case BuiltinFn::kBufferAtomicOr:
+        case BuiltinFn::kBufferAtomicXor:
+        case BuiltinFn::kBufferAtomicExchange:
+        case BuiltinFn::kBufferAtomicCompareExchange:
         case BuiltinFn::kTextureStore:
             return true;
         default:

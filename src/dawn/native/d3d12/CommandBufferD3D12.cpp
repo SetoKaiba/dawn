@@ -1400,6 +1400,19 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* commandContext
                 break;
             }
 
+            case Command::SetResourceTableUsage: {
+                SetResourceTableUsageCmd* cmd = mCommands.NextCommand<SetResourceTableUsageCmd>();
+                cmd->table->ApplyResourceUsage(cmd->texture.Get(), cmd->usage);
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                SetResourceTableBufferUsageCmd* cmd =
+                    mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
+                break;
+            }
+
             case Command::InsertDebugMarker: {
                 InsertDebugMarkerCmd* cmd = mCommands.NextCommand<InsertDebugMarkerCmd>();
                 std::string_view label = NextNullTerminatedString(&mCommands, cmd->length);
@@ -1631,6 +1644,19 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
             case Command::SetResourceTable: {
                 SetResourceTableCmd* cmd = mCommands.NextCommand<SetResourceTableCmd>();
                 bindingTracker->SetResourceTable(ToBackend(cmd->table.Get()));
+                break;
+            }
+
+            case Command::SetResourceTableUsage: {
+                SetResourceTableUsageCmd* cmd = mCommands.NextCommand<SetResourceTableUsageCmd>();
+                cmd->table->ApplyResourceUsage(cmd->texture.Get(), cmd->usage);
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                SetResourceTableBufferUsageCmd* cmd =
+                    mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
                 break;
             }
 

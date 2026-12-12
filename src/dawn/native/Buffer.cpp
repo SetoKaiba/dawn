@@ -55,6 +55,7 @@
 #include "src/dawn/native/Instance.h"
 #include "src/dawn/native/PhysicalDevice.h"
 #include "src/dawn/native/Queue.h"
+#include "src/dawn/native/ResourceTable.h"
 #include "src/dawn/native/SystemEvent.h"
 #include "src/dawn/native/TexelBufferView.h"
 #include "src/dawn/platform/tracing/TraceEvent.h"
@@ -568,6 +569,28 @@ void BufferBase::DestroyImpl(DestroyReason reason) {
     }
 
     mTexelBufferViews.Destroy(DestroyReason::EarlyDestroy);
+    MarkDestroyedInResourceTables();
+}
+
+void BufferBase::AddResourceTableUse(ResourceTableBase* table) {
+    DAWN_CHECK(!IsError());
+    auto [_, inserted] = mResourceTableUses.insert(table);
+    DAWN_CHECK(inserted);
+}
+
+void BufferBase::RemoveResourceTableUse(ResourceTableBase* table) {
+    DAWN_CHECK(!IsError());
+    bool removed = mResourceTableUses.erase(table);
+    DAWN_CHECK(removed);
+}
+
+void BufferBase::MarkDestroyedInResourceTables() {
+    for (const auto& use : mResourceTableUses) {
+        if (Ref<ResourceTableBase> table = use.Promote()) {
+            table->OnBufferDestroyed(this);
+        }
+    }
+    mResourceTableUses.clear();
 }
 
 std::optional<DeviceGuard> BufferBase::UseDeviceGuardForDestroy() {

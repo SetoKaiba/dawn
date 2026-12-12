@@ -1076,6 +1076,8 @@ RenderPipelineBase::RenderPipelineBase(DeviceBase* device,
         mUsesSampleIndex = GetStage(SingleShaderStage::Fragment).metadata->usesSampleIndex;
         mUsesFramebufferFetch =
             GetStage(SingleShaderStage::Fragment).metadata->fragmentInputMask.any();
+        mUsesResourceTableTextures |=
+            GetStage(SingleShaderStage::Fragment).metadata->usesResourceTableTextures;
         mUseSampleRateShading =
             GetSampleCount() > 1 &&
             (GetStage(SingleShaderStage::Fragment).metadata->usesSampleInterpolants ||
@@ -1085,6 +1087,8 @@ RenderPipelineBase::RenderPipelineBase(DeviceBase* device,
     if (HasStage(SingleShaderStage::Vertex)) {
         mUsesVertexIndex = GetStage(SingleShaderStage::Vertex).metadata->usesVertexIndex;
         mUsesInstanceIndex = GetStage(SingleShaderStage::Vertex).metadata->usesInstanceIndex;
+        mUsesResourceTableTextures |=
+            GetStage(SingleShaderStage::Vertex).metadata->usesResourceTableTextures;
     }
 
     SetContentHash(ComputeContentHash());
@@ -1324,6 +1328,11 @@ bool RenderPipelineBase::UsesInstanceIndex() const {
 bool RenderPipelineBase::UsesFramebufferFetch() const {
     DAWN_CHECK(!IsError());
     return mUsesFramebufferFetch;
+}
+
+bool RenderPipelineBase::UsesResourceTableTextures() const {
+    DAWN_CHECK(!IsError());
+    return mUsesResourceTableTextures;
 }
 
 size_t RenderPipelineBase::ComputeContentHash() {
