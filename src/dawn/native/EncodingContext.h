@@ -98,6 +98,13 @@ class EncodingContext {
     void ExitComputePass(const ApiObjectBase* passEncoder, ComputePassResourceUsage usages);
     MaybeUnknownError Finish();
 
+    // Helpers for encoders that batch/hoist prefix commands per segment (e.g. concurrent compute
+    // pass indirect-dispatch validation).
+    void CommitPendingCommands();
+    CommandAllocator TakePendingCommands();
+    void AppendCommittedCommands(CommandAllocator allocator);
+    CommandAllocator* GetPendingCommands();
+
     // Called when a pass encoder is deleted. Provides an opportunity to clean up if it's the
     // mCurrentEncoder.
     void EnsurePassExited(const ApiObjectBase* passEncoder);

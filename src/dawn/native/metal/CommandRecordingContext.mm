@@ -146,13 +146,21 @@ MaybeError CommandRecordingContext::EncodeSharedEventWorkaround() {
 }
 
 id<MTLComputeCommandEncoder> CommandRecordingContext::BeginCompute() {
+    return BeginCompute(MTLDispatchTypeSerial);
+}
+
+id<MTLComputeCommandEncoder> CommandRecordingContext::BeginCompute(MTLDispatchType dispatchType) {
     @autoreleasepool {
         DAWN_ASSERT(mCommands != nullptr);
         DAWN_ASSERT(mCompute == nullptr);
         DAWN_ASSERT(!mInEncoder);
 
         mInEncoder = true;
-        mCompute = [*mCommands computeCommandEncoder];
+        if (dispatchType == MTLDispatchTypeConcurrent) {
+            mCompute = [*mCommands computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        } else {
+            mCompute = [*mCommands computeCommandEncoder];
+        }
         return mCompute.Get();
     }
 }

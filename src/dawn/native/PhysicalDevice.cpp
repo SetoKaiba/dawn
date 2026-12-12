@@ -182,6 +182,12 @@ FeatureValidationResult PhysicalDeviceBase::ValidateFeatureSupportedWithToggles(
         return FeatureValidationResult(validateNameResult.AcquireError()->GetMessage());
     }
 
+    if (feature == wgpu::FeatureName::ChromiumExperimentalConcurrentExecution &&
+        GetConcurrentExecutionDisabled()) {
+        return FeatureValidationResult(
+            absl::StrFormat("Requested feature %s is disabled at runtime.", feature));
+    }
+
     if (!mSupportedFeatures.IsEnabled(feature)) {
         return FeatureValidationResult(
             absl::StrFormat("Requested feature %s is not supported.", feature));

@@ -73,10 +73,20 @@ struct InternalPipelineStore {
     // buffer for indirect dispatch or draw calls.
     ScratchBuffer scratchIndirectStorage;
 
+    struct DispatchIndirectBatchParamsChunk {
+        Ref<BufferBase> buffer;
+        uint64_t size = 0;
+        uint64_t cursor = 0;
+        ExecutionSerial lastUsedSerial = kBeginningOfGPUTime;
+    };
+    std::vector<DispatchIndirectBatchParamsChunk> dispatchIndirectBatchParamsPool;
+    size_t activeBatchParamsChunk = SIZE_MAX;
+
     Ref<ShaderModuleBase> indirectDrawValidationShader;
     Ref<ComputePipelineBase> indirectDrawValidationPipeline;
     Ref<ComputePipelineBase> multiDrawValidationPipeline;
     Ref<ComputePipelineBase> dispatchIndirectValidationPipeline;
+    Ref<ComputePipelineBase> dispatchIndirectBatchedValidationPipeline;
 
     // This is only for the metal backend.
     // The object is a MultiDrawConverterPipeline that contains the pipeline and argument encoder

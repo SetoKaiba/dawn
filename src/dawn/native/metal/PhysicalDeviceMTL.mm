@@ -816,6 +816,8 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     if ([*mDevice readWriteTextureSupport] == MTLReadWriteTextureTier2) {
         EnableFeature(Feature::TextureFormatsTier2);
     }
+
+    EnableFeature(Feature::ChromiumExperimentalConcurrentExecution);
 }
 
 void PhysicalDevice::InitializeVendorArchitectureImpl() {
