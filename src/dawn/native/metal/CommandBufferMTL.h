@@ -79,7 +79,8 @@ class CommandBuffer final : public CommandBufferBase {
 
     MaybeError EncodeComputePass(CommandRecordingContext* commandContext,
                                  BeginComputePassCmd* computePassCmd,
-                                 const ComputePassResourceUsage& resourceUsage);
+                                 const ComputePassResourceUsage& resourceUsage,
+                                 bool* pendingInterPassBarrier);
 
     // Empty occlusion queries aren't filled to zero on Apple GPUs. This set is used to
     // track which results should be explicitly zero'ed as a workaround. Use of empty queries
@@ -90,7 +91,8 @@ class CommandBuffer final : public CommandBufferBase {
                                 BeginRenderPassCmd* renderPassCmd,
                                 EmptyOcclusionQueries* emptyOcclusionQueries,
                                 const std::vector<MultiDrawExecutionData>& multiDrawExecutions,
-                                PassIndex renderPassIndex);
+                                PassIndex renderPassIndex,
+                                bool* pendingInterPassBarrier);
 };
 
 }  // namespace dawn::native::metal

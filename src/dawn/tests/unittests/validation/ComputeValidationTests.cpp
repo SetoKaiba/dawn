@@ -204,5 +204,86 @@ TEST_F(ComputePipelineValidationTest, CreateErrorComputePipeline) {
     ASSERT_DEVICE_ERROR(pipeline.GetBindGroupLayout(0));
 }
 
+// Check that concurrent compute passes and memoryBarrier() fail validation without the feature.
+TEST_F(ComputePipelineValidationTest, ConcurrentExecutionRequiresFeature) {
+    // Chaining concurrentDispatches = false is allowed even without the feature.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+        concurrentExt.concurrentDispatches = false;
+        wgpu::ComputePassDescriptor desc;
+        desc.nextInChain = &concurrentExt;
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&desc);
+        pass.End();
+        encoder.Finish();
+    }
+
+    // Chaining concurrentDispatches = true requires ChromiumExperimentalConcurrentExecution.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+        concurrentExt.concurrentDispatches = true;
+        wgpu::ComputePassDescriptor desc;
+        desc.nextInChain = &concurrentExt;
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&desc);
+        pass.End();
+        ASSERT_DEVICE_ERROR(encoder.Finish());
+    }
+
+    // Calling memoryBarrier() without the feature fails validation.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.MemoryBarrier();
+        pass.End();
+        ASSERT_DEVICE_ERROR(encoder.Finish());
+    }
+
+    // Calling CommandEncoder::MemoryBarrier() without the feature fails validation.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        encoder.MemoryBarrier();
+        ASSERT_DEVICE_ERROR(encoder.Finish());
+    }
+}
+
+class ConcurrentExecutionValidationTest : public ValidationTest {
+  protected:
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        return {wgpu::FeatureName::ChromiumExperimentalConcurrentExecution};
+    }
+};
+
+TEST_F(ConcurrentExecutionValidationTest, MemoryBarrierValidation) {
+    // Calling memoryBarrier() on a default (non-concurrent) compute pass fails validation.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.MemoryBarrier();
+        pass.End();
+        ASSERT_DEVICE_ERROR(encoder.Finish());
+    }
+
+    // Calling memoryBarrier() on a concurrent compute pass succeeds.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassDescriptorConcurrentDispatches concurrentExt;
+        concurrentExt.concurrentDispatches = true;
+        wgpu::ComputePassDescriptor desc;
+        desc.nextInChain = &concurrentExt;
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass(&desc);
+        pass.MemoryBarrier();
+        pass.End();
+        encoder.Finish();
+    }
+
+    // Calling CommandEncoder::MemoryBarrier() succeeds when ConcurrentExecution is enabled.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        encoder.MemoryBarrier();
+        encoder.Finish();
+    }
+}
+
 }  // anonymous namespace
 }  // namespace dawn

@@ -556,6 +556,11 @@ MaybeError CommandBuffer::Execute(const ScopedSwapStateCommandRecordingContext* 
                 break;
             }
 
+            case Command::CommandEncoderMemoryBarrier: {
+                mCommands.NextCommand<CommandEncoderMemoryBarrierCmd>();
+                break;
+            }
+
             default:
                 return DAWN_UNRECOVERABLE_ERROR("Unknown command type: %d", type);
         }
@@ -651,6 +656,16 @@ MaybeError CommandBuffer::ExecuteComputePass(
                 DAWN_ASSERT(cmd->size > 0);
                 Span<const std::byte> data = mCommands.NextData<std::byte>(cmd->size);
                 immediates.SetImmediates(cmd->offset, data);
+                break;
+            }
+
+            case Command::ComputePassIndirectBufferBarrier: {
+                mCommands.NextCommand<ComputePassIndirectBufferBarrierCmd>();
+                break;
+            }
+
+            case Command::ComputePassMemoryBarrier: {
+                mCommands.NextCommand<ComputePassMemoryBarrierCmd>();
                 break;
             }
 
