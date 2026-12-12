@@ -792,9 +792,11 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
 
 #if DAWN_PLATFORM_IS(IOS)
     EnableFeature(Feature::BufferMapExtendedUsages);
+    EnableFeature(Feature::ChromiumExperimentalPersistentMap);
 #else
     if ([*mDevice hasUnifiedMemory]) {
         EnableFeature(Feature::BufferMapExtendedUsages);
+        EnableFeature(Feature::ChromiumExperimentalPersistentMap);
     }
 #endif
 
@@ -821,6 +823,8 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         EnableFeature(Feature::ChromiumExperimentalSamplingResourceTable);
         EnableFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable);
     }
+
+    EnableFeature(Feature::ChromiumExperimentalConcurrentExecution);
 }
 
 void PhysicalDevice::InitializeVendorArchitectureImpl() {

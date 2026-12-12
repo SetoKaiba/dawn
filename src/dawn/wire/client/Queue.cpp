@@ -104,6 +104,8 @@ uint64_t Queue::GetCompletedSubmitIndex() const {
 void Queue::APISubmit(Span<CommandBuffer* const> commands) {
     mLastSubmitIndex++;
 
+    GetClient()->SyncPersistentlyMappedBuffers();
+
     // Send the submit command
     QueueSubmitCmd cmd;
     cmd.self = ToAPI(this);

@@ -1486,3 +1486,149 @@ TEST_F(BufferMapExtendedAndWriteExtendedUsagesValidationTest,
         }
     }
 }
+
+// Without ChromiumExperimentalPersistentMap, BufferMapExtendedUsages still requires manual Unmap()
+// before submitting commands that use the buffer.
+TEST_F(BufferMapExtendedUsagesValidationTest, MappedBufferRequiresManualUnmapWithoutPersistentMap) {
+    wgpu::BufferDescriptor desc;
+    desc.size = 16;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage |
+                 wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer src = device.CreateBuffer(&desc);
+
+    wgpu::BufferDescriptor dstDesc;
+    dstDesc.size = 16;
+    dstDesc.usage = wgpu::BufferUsage::CopyDst;
+    wgpu::Buffer dst = device.CreateBuffer(&dstDesc);
+
+    auto makeCopyCmd = [&]() {
+        wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+        enc.CopyBufferToBuffer(src, 0, dst, 0, 16);
+        return enc.Finish();
+    };
+
+    wgpu::CommandBuffer cmdWhileMapped = makeCopyCmd();
+    ASSERT_DEVICE_ERROR(queue.Submit(1, &cmdWhileMapped));
+
+    src.Unmap();
+    wgpu::CommandBuffer cmdAfterUnmap = makeCopyCmd();
+    queue.Submit(1, &cmdAfterUnmap);
+}
+
+class BufferPersistentMapOnlyValidationTest : public BufferValidationTest {
+  protected:
+    void SetUp() override {
+        DAWN_SKIP_TEST_IF(UsesWire());
+        BufferValidationTest::SetUp();
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        return {wgpu::FeatureName::ChromiumExperimentalPersistentMap};
+    }
+};
+
+// ChromiumExperimentalPersistentMap alone (without BufferMapExtendedUsages or
+// BufferMapWriteExtendedUsages) does not enable persistent mapping.
+TEST_F(BufferPersistentMapOnlyValidationTest, PersistentMapAloneStillRequiresUnmap) {
+    wgpu::BufferDescriptor desc;
+    desc.size = 16;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer src = device.CreateBuffer(&desc);
+
+    wgpu::BufferDescriptor dstDesc;
+    dstDesc.size = 16;
+    dstDesc.usage = wgpu::BufferUsage::CopyDst;
+    wgpu::Buffer dst = device.CreateBuffer(&dstDesc);
+
+    auto makeCopyCmd = [&]() {
+        wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+        enc.CopyBufferToBuffer(src, 0, dst, 0, 16);
+        return enc.Finish();
+    };
+
+    wgpu::CommandBuffer cmdWhileMapped = makeCopyCmd();
+    ASSERT_DEVICE_ERROR(queue.Submit(1, &cmdWhileMapped));
+
+    src.Unmap();
+    wgpu::CommandBuffer cmdAfterUnmap = makeCopyCmd();
+    queue.Submit(1, &cmdAfterUnmap);
+}
+
+class BufferPersistentMapValidationTest : public BufferValidationTest {
+  protected:
+    void SetUp() override {
+        DAWN_SKIP_TEST_IF(UsesWire());
+        BufferValidationTest::SetUp();
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        return {wgpu::FeatureName::BufferMapExtendedUsages,
+                wgpu::FeatureName::ChromiumExperimentalPersistentMap};
+    }
+};
+
+// With BufferMapExtendedUsages + ChromiumExperimentalPersistentMap, mapped buffers can be used in
+// Queue::Submit and Queue::WriteBuffer without calling Unmap().
+TEST_F(BufferPersistentMapValidationTest, MappedBufferCanBeSubmittedWithoutUnmap) {
+    wgpu::BufferDescriptor desc;
+    desc.size = 16;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage |
+                 wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer src = device.CreateBuffer(&desc);
+
+    wgpu::BufferDescriptor dstDesc;
+    dstDesc.size = 16;
+    dstDesc.usage = wgpu::BufferUsage::CopyDst;
+    wgpu::Buffer dst = device.CreateBuffer(&dstDesc);
+
+    EXPECT_EQ(src.GetMapState(), wgpu::BufferMapState::Mapped);
+    EXPECT_NE(src.GetMappedRange(0, 16), nullptr);
+
+    wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+    enc.CopyBufferToBuffer(src, 0, dst, 0, 16);
+    wgpu::CommandBuffer cmd = enc.Finish();
+    queue.Submit(1, &cmd);
+
+    EXPECT_EQ(src.GetMapState(), wgpu::BufferMapState::Mapped);
+    EXPECT_NE(src.GetMappedRange(0, 16), nullptr);
+
+    const uint32_t data[4] = {1, 2, 3, 4};
+    queue.WriteBuffer(src, 0, data, sizeof(data));
+    EXPECT_EQ(src.GetMapState(), wgpu::BufferMapState::Mapped);
+}
+
+class BufferWriteExtendedPersistentMapValidationTest : public BufferValidationTest {
+  protected:
+    void SetUp() override {
+        DAWN_SKIP_TEST_IF(UsesWire());
+        BufferValidationTest::SetUp();
+    }
+
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        return {wgpu::FeatureName::BufferMapWriteExtendedUsages,
+                wgpu::FeatureName::ChromiumExperimentalPersistentMap};
+    }
+};
+
+TEST_F(BufferWriteExtendedPersistentMapValidationTest, MappedBufferCanBeSubmittedWithoutUnmap) {
+    wgpu::BufferDescriptor desc;
+    desc.size = 16;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage |
+                 wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer src = device.CreateBuffer(&desc);
+
+    wgpu::BufferDescriptor dstDesc;
+    dstDesc.size = 16;
+    dstDesc.usage = wgpu::BufferUsage::CopyDst;
+    wgpu::Buffer dst = device.CreateBuffer(&dstDesc);
+
+    wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+    enc.CopyBufferToBuffer(src, 0, dst, 0, 16);
+    wgpu::CommandBuffer cmd = enc.Finish();
+    queue.Submit(1, &cmd);
+    EXPECT_EQ(src.GetMapState(), wgpu::BufferMapState::Mapped);
+}

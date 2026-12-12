@@ -1830,7 +1830,7 @@ TEST_F(HeterogeneousResourceTableValidationTest, StorageBufferBindingValidation)
     }
 }
 
-TEST_F(HeterogeneousResourceTableValidationTest, SetBufferUsageValidation) {
+TEST_F(HeterogeneousResourceTableValidationTest, SetBufferUsageAndBarriersValidation) {
     wgpu::BufferDescriptor storageDesc{
         .usage = wgpu::BufferUsage::Storage,
         .size = 64,
@@ -1854,7 +1854,9 @@ TEST_F(HeterogeneousResourceTableValidationTest, SetBufferUsageValidation) {
         encoder.SetBufferUsage(table, storageBuf, usage);
         wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
         pass.SetBufferUsage(table, storageBuf, usage);
+        pass.MemoryBarrier();
         pass.End();
+        encoder.MemoryBarrier();
         encoder.Finish();
     }
 

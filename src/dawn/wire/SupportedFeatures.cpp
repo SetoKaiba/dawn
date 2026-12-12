@@ -38,8 +38,6 @@ bool IsFeatureSupported(WGPUFeatureName feature) {
         case WGPUFeatureName_ImplicitDeviceSynchronization:
         case WGPUFeatureName_D3D11MultithreadProtected:
         case WGPUFeatureName_HostMappedPointer:
-        case WGPUFeatureName_BufferMapExtendedUsages:
-        case WGPUFeatureName_BufferMapWriteExtendedUsages:
         case WGPUFeatureName_DawnFormatCapabilities:
         case WGPUFeatureName_DawnDrmFormatCapabilities:
         case WGPUFeatureName_RenderPassRenderArea:
@@ -128,6 +126,7 @@ bool IsFeatureSupported(WGPUFeatureName feature) {
         case WGPUFeatureName_AdapterPropertiesWGPU:
         case WGPUFeatureName_ChromiumExperimentalSamplingResourceTable:
         case WGPUFeatureName_ChromiumExperimentalHeterogeneousResourceTable:
+        case WGPUFeatureName_ChromiumExperimentalConcurrentExecution:
         case WGPUFeatureName_SubgroupSizeControl:
         case WGPUFeatureName_AtomicVec2uMinMax:
         case WGPUFeatureName_Unorm16FormatsForExternalTexture:
@@ -135,6 +134,9 @@ bool IsFeatureSupported(WGPUFeatureName feature) {
         case WGPUFeatureName_Unorm16Filterable:
         case WGPUFeatureName_TextureCompressionUnaligned:
         case WGPUFeatureName_DawnAllowUndefinedLoadStoreOp:
+        case WGPUFeatureName_BufferMapExtendedUsages:
+        case WGPUFeatureName_BufferMapWriteExtendedUsages:
+        case WGPUFeatureName_ChromiumExperimentalPersistentMap:
             return true;
     }
 
