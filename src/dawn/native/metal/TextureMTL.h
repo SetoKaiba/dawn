@@ -68,6 +68,11 @@ class Texture final : public TextureBase {
 
     bool ShouldKeepInitialized() const;
 
+    bool IsDynamicallyBlitWritten() const { return mDynamicallyBlitWritten; }
+    void MarkDynamicallyBlitWritten() { mDynamicallyBlitWritten = true; }
+    bool WasEverInStaticResidencySet() const { return mEverInStaticResidencySet; }
+    void MarkInStaticResidencySet() { mEverInStaticResidencySet = true; }
+
     MTLBlitOption ComputeMTLBlitOption(Aspect aspect) const;
     MaybeError EnsureSubresourceContentInitialized(CommandRecordingContext* commandContext,
                                                    const SubresourceRange& range);
@@ -101,6 +106,8 @@ class Texture final : public TextureBase {
     MTLTextureUsage mMtlUsage = 0;
 
     CFRef<IOSurfaceRef> mIOSurface = nullptr;
+    bool mDynamicallyBlitWritten = false;
+    bool mEverInStaticResidencySet = false;
 };
 
 class TextureView final : public TextureViewBase {

@@ -34,6 +34,7 @@
 #include <optional>
 #include <string>
 
+#include "absl/container/flat_hash_map.h"
 #include "src/dawn/common/MutexProtected.h"
 #include "src/dawn/common/SerialMap.h"
 #include "src/dawn/native/EventManager.h"
@@ -45,6 +46,7 @@
 namespace dawn::native::metal {
 
 class Device;
+class Texture;
 
 class Queue final : public QueueBase {
   public:
@@ -60,6 +62,16 @@ class Queue final : public QueueBase {
 
     id<MTLSharedEvent> GetMTLSharedEvent() const;
     ResultOrUnknownError<Ref<SharedFence>> GetOrCreateSharedFence();
+
+    // Tracks in-flight Blit/Clear writes to sampled-only CopyDst textures so ResourceTable
+    // MTLResidencySet fast-path still emits Metal hazard-tracking useResources while the write
+    // is in-flight, and permanently promotes repeatedly overwritten textures to dynamic tracking.
+    void RecordTextureBlitWrite(Texture* texture, CommandRecordingContext* commandContext);
+    void ForgetTextureBlitWrite(Texture* texture);
+    const absl::flat_hash_map<Texture*, ExecutionSerial>& GetInFlightBlitWrittenTextures();
+    uint64_t GetDynamicTexturePromotionGeneration() const {
+        return mDynamicTexturePromotionGeneration;
+    }
 
   private:
     Queue(Device* device, const QueueDescriptor* descriptor);
@@ -98,6 +110,9 @@ class Queue final : public QueueBase {
     NSPRef<id> mMtlSharedEvent;
     // The shared event wrapped as a SharedFence object.
     Ref<SharedFence> mSharedFence;
+
+    absl::flat_hash_map<Texture*, ExecutionSerial> mInFlightBlitWrittenTextures;
+    uint64_t mDynamicTexturePromotionGeneration = 0;
 };
 
 }  // namespace dawn::native::metal

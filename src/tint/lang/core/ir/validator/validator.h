@@ -391,6 +391,8 @@ class Validator {
                                   std::function<diag::Diagnostic&()>& diag);
     bool CheckStorageTexture(const core::type::StorageTexture* storage,
                              std::function<diag::Diagnostic&()>& diag);
+    bool CheckStorageBuffer(const core::type::StorageBuffer* storage,
+                            std::function<diag::Diagnostic&()>& diag);
     bool CheckInputAttachment(const core::type::InputAttachment* ia,
                               std::function<diag::Diagnostic&()>& diag);
     bool CheckSubgroupMatrix(const core::type::SubgroupMatrix* m,

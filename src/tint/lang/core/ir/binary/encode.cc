@@ -85,6 +85,7 @@
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
 #include "src/tint/lang/core/type/sampler.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/string.h"
 #include "src/tint/lang/core/type/u32.h"
@@ -459,6 +460,9 @@ struct Encoder {
                 [&](const core::type::TexelBuffer* t) {
                     TypeTexelBuffer(*type_out.mutable_texel_buffer(), t);
                 },
+                [&](const core::type::StorageBuffer* t) {
+                    TypeStorageBuffer(*type_out.mutable_storage_buffer(), t);
+                },
                 [&](const core::type::ExternalTexture* t) {
                     TypeExternalTexture(*type_out.mutable_external_texture(), t);
                 },
@@ -612,6 +616,11 @@ struct Encoder {
     void TypeTexelBuffer(pb::TypeTexelBuffer& buffer_out,
                          const core::type::TexelBuffer* buffer_in) {
         buffer_out.set_texel_format(TexelFormat(buffer_in->TexelFormat()));
+        buffer_out.set_access(AccessControl(buffer_in->Access()));
+    }
+
+    void TypeStorageBuffer(pb::TypeStorageBuffer& buffer_out,
+                           const core::type::StorageBuffer* buffer_in) {
         buffer_out.set_access(AccessControl(buffer_in->Access()));
     }
 
@@ -1515,6 +1524,40 @@ struct Encoder {
                 return pb::BuiltinFn::buffer_length;
             case core::BuiltinFn::kBufferArrayView:
                 return pb::BuiltinFn::buffer_array_view;
+            case core::BuiltinFn::kBufferLoad:
+                return pb::BuiltinFn::buffer_load;
+            case core::BuiltinFn::kBufferLoad2:
+                return pb::BuiltinFn::buffer_load2;
+            case core::BuiltinFn::kBufferLoad4:
+                return pb::BuiltinFn::buffer_load4;
+            case core::BuiltinFn::kBufferStore:
+                return pb::BuiltinFn::buffer_store;
+            case core::BuiltinFn::kBufferStore2:
+                return pb::BuiltinFn::buffer_store2;
+            case core::BuiltinFn::kBufferStore4:
+                return pb::BuiltinFn::buffer_store4;
+            case core::BuiltinFn::kBufferAtomicLoad:
+                return pb::BuiltinFn::buffer_atomic_load;
+            case core::BuiltinFn::kBufferAtomicStore:
+                return pb::BuiltinFn::buffer_atomic_store;
+            case core::BuiltinFn::kBufferAtomicAdd:
+                return pb::BuiltinFn::buffer_atomic_add;
+            case core::BuiltinFn::kBufferAtomicSub:
+                return pb::BuiltinFn::buffer_atomic_sub;
+            case core::BuiltinFn::kBufferAtomicMax:
+                return pb::BuiltinFn::buffer_atomic_max;
+            case core::BuiltinFn::kBufferAtomicMin:
+                return pb::BuiltinFn::buffer_atomic_min;
+            case core::BuiltinFn::kBufferAtomicAnd:
+                return pb::BuiltinFn::buffer_atomic_and;
+            case core::BuiltinFn::kBufferAtomicOr:
+                return pb::BuiltinFn::buffer_atomic_or;
+            case core::BuiltinFn::kBufferAtomicXor:
+                return pb::BuiltinFn::buffer_atomic_xor;
+            case core::BuiltinFn::kBufferAtomicExchange:
+                return pb::BuiltinFn::buffer_atomic_exchange;
+            case core::BuiltinFn::kBufferAtomicCompareExchange:
+                return pb::BuiltinFn::buffer_atomic_compare_exchange;
             case core::BuiltinFn::kNone:
                 break;
         }

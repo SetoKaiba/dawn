@@ -92,9 +92,22 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
     // The vertex pulling transform requires at least 4 bytes in the buffer.
     // Zero-sized vertex buffer bindings at the very end of the buffer are
     // allowed, so we always need an additional 4 bytes after the end.
+    // Similarly, branchless ResourceTable bufferLoad/2/4 reads offset 0 (up to 16 bytes) and
+    // discards via select() on OOB, so pad storage buffers with 16 tail bytes when feasible.
+    uint64_t maxBufferSize = QueryMaxBufferLength(ToBackend(GetDevice())->GetMTLDevice());
     NSUInteger extraBytes = 0u;
     if ((GetInternalUsage() & wgpu::BufferUsage::Vertex) != 0) {
         extraBytes = 4u;
+    }
+    if ((GetInternalUsage() & (wgpu::BufferUsage::Storage | kInternalStorageBuffer)) != 0 &&
+        GetDevice()->HasFeature(Feature::ChromiumExperimentalHeterogeneousResourceTable) &&
+        maxBufferSize >= 16u && GetSize() <= maxBufferSize - 16u &&
+        GetSize() <= std::numeric_limits<NSUInteger>::max() - NSUInteger(16u) - alignment) {
+        const NSUInteger paddedAligned =
+            Align(static_cast<NSUInteger>(GetSize()) + NSUInteger(16u), alignment);
+        if (paddedAligned <= maxBufferSize) {
+            extraBytes = std::max(extraBytes, NSUInteger(16u));
+        }
     }
 
     if (GetSize() > std::numeric_limits<NSUInteger>::max() - extraBytes) {
@@ -109,7 +122,6 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
     }
     currentSize = Align(currentSize, alignment);
 
-    uint64_t maxBufferSize = QueryMaxBufferLength(ToBackend(GetDevice())->GetMTLDevice());
     if (currentSize > maxBufferSize) {
         // Note if this is a vertex buffer, this will result in an OutOfMemory error even when there
         // is otherwise enough memory (e.g. a storage buffer of the same size would succeed).

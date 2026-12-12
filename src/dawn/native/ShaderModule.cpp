@@ -1255,6 +1255,14 @@ ResultOrValError<std::unique_ptr<EntryPointMetadata>> ReflectEntryPointUsingTint
     // texel buffers might require an extension)
     auto resourceTableInfo = inspector->GetResourceTableInfo(entryPoint.name);
     metadata->usesResourceTable = !resourceTableInfo.empty();
+    metadata->usesResourceTableTextures = false;
+    for (const auto& rt : resourceTableInfo) {
+        if (rt != tint::ResourceType::kStorageBuffer_read &&
+            rt != tint::ResourceType::kStorageBuffer_read_write) {
+            metadata->usesResourceTableTextures = true;
+            break;
+        }
+    }
 
     // Sampler binding point placeholder for non-sampler texture usage. Make it
     // ToTint(EntryPointMetadata::nonSamplerBindingPoint), so that we have

@@ -1739,5 +1739,146 @@ TEST_F(ResourceTableValidationTest, GetSizeAfterDestroy) {
     }
 }
 
+// Storage buffers in a ResourceTable require ChromiumExperimentalHeterogeneousResourceTable.
+TEST_F(ResourceTableValidationTest, StorageBufferRequiresHeterogeneousFeature) {
+    wgpu::BufferDescriptor bDesc{
+        .usage = wgpu::BufferUsage::Storage,
+        .size = 64,
+    };
+    wgpu::Buffer buf = device.CreateBuffer(&bDesc);
+    wgpu::ResourceTable table = MakeResourceTable(4);
+
+    wgpu::BindingResource res{.buffer = buf, .offset = 0, .size = 64};
+    ASSERT_DEVICE_ERROR(EXPECT_EQ(wgpu::Status::Success, table.Update(0, &res)));
+    ASSERT_DEVICE_ERROR(table.SetBufferUsage(buf, wgpu::ResourceTableUsage::WritableUnsynchronized));
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    encoder.SetBufferUsage(table, buf, wgpu::ResourceTableUsage::WritableUnsynchronized);
+    ASSERT_DEVICE_ERROR(encoder.Finish());
+}
+
+class HeterogeneousResourceTableValidationTest : public ResourceTableValidationTest {
+  protected:
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        return {wgpu::FeatureName::ChromiumExperimentalHeterogeneousResourceTable};
+    }
+};
+
+TEST_F(HeterogeneousResourceTableValidationTest, StorageBufferBindingValidation) {
+    wgpu::BufferDescriptor storageDesc{
+        .usage = wgpu::BufferUsage::Storage,
+        .size = 64,
+    };
+    wgpu::Buffer storageBuf = device.CreateBuffer(&storageDesc);
+
+    wgpu::BufferDescriptor uniformDesc{
+        .usage = wgpu::BufferUsage::Uniform,
+        .size = 64,
+    };
+    wgpu::Buffer uniformBuf = device.CreateBuffer(&uniformDesc);
+
+    wgpu::ResourceTable table = MakeResourceTable(16);
+
+    // Valid: whole size (default kWholeSize) and explicit 4B-aligned subrange.
+    {
+        wgpu::BindingResource res{.buffer = storageBuf};
+        EXPECT_EQ(wgpu::Status::Success, table.Update(0, &res));
+    }
+    {
+        wgpu::BindingResource res{.buffer = storageBuf, .offset = 4, .size = 16};
+        EXPECT_EQ(wgpu::Status::Success, table.Update(1, &res));
+    }
+    {
+        wgpu::BindingResource res{.buffer = storageBuf, .offset = 60, .size = 4};
+        EXPECT_EQ(wgpu::Status::Success, table.Update(2, &res));
+    }
+
+    // Error: buffer without Storage usage.
+    {
+        wgpu::BindingResource res{.buffer = uniformBuf, .offset = 0, .size = 64};
+        ASSERT_DEVICE_ERROR(EXPECT_EQ(wgpu::Status::Success, table.Update(3, &res)));
+    }
+
+    // Error: offset not a multiple of 4.
+    {
+        wgpu::BindingResource res{.buffer = storageBuf, .offset = 2, .size = 16};
+        ASSERT_DEVICE_ERROR(EXPECT_EQ(wgpu::Status::Success, table.Update(4, &res)));
+    }
+
+    // Error: size not a multiple of 4.
+    {
+        wgpu::BindingResource res{.buffer = storageBuf, .offset = 0, .size = 6};
+        ASSERT_DEVICE_ERROR(EXPECT_EQ(wgpu::Status::Success, table.Update(5, &res)));
+    }
+
+    // Error: size < 4 (zero size).
+    {
+        wgpu::BindingResource res{.buffer = storageBuf, .offset = 0, .size = 0};
+        ASSERT_DEVICE_ERROR(EXPECT_EQ(wgpu::Status::Success, table.Update(6, &res)));
+    }
+
+    // Error: offset + size > buffer size.
+    {
+        wgpu::BindingResource res{.buffer = storageBuf, .offset = 32, .size = 40};
+        ASSERT_DEVICE_ERROR(EXPECT_EQ(wgpu::Status::Success, table.Update(7, &res)));
+    }
+
+    // Error: offset > buffer size.
+    {
+        wgpu::BindingResource res{.buffer = storageBuf, .offset = 68, .size = 4};
+        ASSERT_DEVICE_ERROR(EXPECT_EQ(wgpu::Status::Success, table.Update(8, &res)));
+    }
+}
+
+TEST_F(HeterogeneousResourceTableValidationTest, SetBufferUsageValidation) {
+    wgpu::BufferDescriptor storageDesc{
+        .usage = wgpu::BufferUsage::Storage,
+        .size = 64,
+    };
+    wgpu::Buffer storageBuf = device.CreateBuffer(&storageDesc);
+
+    wgpu::BufferDescriptor uniformDesc{
+        .usage = wgpu::BufferUsage::Uniform,
+        .size = 64,
+    };
+    wgpu::Buffer uniformBuf = device.CreateBuffer(&uniformDesc);
+
+    wgpu::ResourceTable table = MakeResourceTable(4);
+
+    // Valid on table, command encoder, and compute pass encoder across all 4 enum values.
+    for (auto usage : {wgpu::ResourceTableUsage::None, wgpu::ResourceTableUsage::ReadOnly,
+                       wgpu::ResourceTableUsage::Writable,
+                       wgpu::ResourceTableUsage::WritableUnsynchronized}) {
+        table.SetBufferUsage(storageBuf, usage);
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        encoder.SetBufferUsage(table, storageBuf, usage);
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetBufferUsage(table, storageBuf, usage);
+        pass.End();
+        encoder.Finish();
+    }
+
+    // Error: non-storage buffer rejected on table / command encoder / compute pass encoder.
+    ASSERT_DEVICE_ERROR(
+        table.SetBufferUsage(uniformBuf, wgpu::ResourceTableUsage::WritableUnsynchronized));
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        encoder.SetBufferUsage(table, uniformBuf, wgpu::ResourceTableUsage::WritableUnsynchronized);
+        ASSERT_DEVICE_ERROR(encoder.Finish());
+    }
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetBufferUsage(table, uniformBuf, wgpu::ResourceTableUsage::WritableUnsynchronized);
+        pass.End();
+        ASSERT_DEVICE_ERROR(encoder.Finish());
+    }
+
+    // Error: destroyed table rejected.
+    table.Destroy();
+    ASSERT_DEVICE_ERROR(
+        table.SetBufferUsage(storageBuf, wgpu::ResourceTableUsage::WritableUnsynchronized));
+}
+
 }  // namespace
 }  // namespace dawn

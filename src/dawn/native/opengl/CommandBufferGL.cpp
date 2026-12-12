@@ -1226,6 +1226,16 @@ MaybeError CommandBuffer::Execute(const OpenGLFunctions& gl) {
                 break;
             }
 
+            case Command::SetResourceTableUsage: {
+                mCommands.NextCommand<SetResourceTableUsageCmd>();
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                break;
+            }
+
             default:
                 DAWN_UNREACHABLE();
         }
@@ -1313,6 +1323,16 @@ MaybeError CommandBuffer::ExecuteComputePass(const OpenGLFunctions& gl) {
                 SetImmediatesCmd* cmd = mCommands.NextCommand<SetImmediatesCmd>();
                 Span<const std::byte> data = mCommands.NextData<std::byte>(cmd->size);
                 immediates.SetImmediates(cmd->offset, data);
+                break;
+            }
+
+            case Command::SetResourceTableUsage: {
+                mCommands.NextCommand<SetResourceTableUsageCmd>();
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
                 break;
             }
 

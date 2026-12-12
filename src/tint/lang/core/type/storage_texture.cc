@@ -42,7 +42,7 @@ StorageTexture::StorageTexture(TextureDimension dim,
                                core::TexelFormat format,
                                core::Access access,
                                const type::Type* subtype)
-    : Base(Hash(tint::TypeCode::Of<StorageTexture>().bits, dim, format, access), dim),
+    : Base(Hash(tint::TypeCode::Of<StorageTexture>().bits, dim, format, access, subtype), dim),
       texel_format_(format),
       access_(access),
       subtype_(subtype) {}
@@ -51,25 +51,42 @@ StorageTexture::~StorageTexture() = default;
 
 bool StorageTexture::Equals(const UniqueNode& other) const {
     if (auto* o = other.As<StorageTexture>()) {
-        return o->Dim() == Dim() && o->texel_format_ == texel_format_ && o->access_ == access_;
+        return o->Dim() == Dim() && o->texel_format_ == texel_format_ && o->access_ == access_ &&
+               o->subtype_ == subtype_;
     }
     return false;
 }
 
 std::string StorageTexture::FriendlyName() const {
     StringStream out;
-    out << "texture_storage_" << Dim() << "<" << texel_format_ << ", " << access_ << ">";
+    out << "texture_storage_" << Dim() << "<";
+    if (texel_format_ != core::TexelFormat::kUndefined) {
+        out << texel_format_;
+    } else if (subtype_) {
+        out << subtype_->FriendlyName();
+    } else {
+        out << texel_format_;
+    }
+    out << ", " << access_ << ">";
     return out.str();
 }
 
 std::string StorageTexture::IdentifierName() const {
     StringStream out;
-    out << "texture_storage_" << Dim() << "_" << texel_format_ << "_" << access_;
+    out << "texture_storage_" << Dim() << "_";
+    if (texel_format_ != core::TexelFormat::kUndefined) {
+        out << texel_format_;
+    } else if (subtype_) {
+        out << subtype_->IdentifierName();
+    } else {
+        out << texel_format_;
+    }
+    out << "_" << access_;
     return out.str();
 }
 
 StorageTexture* StorageTexture::Clone(CloneContext& ctx) const {
-    auto* ty = subtype_->Clone(ctx);
+    auto* ty = subtype_ ? subtype_->Clone(ctx) : nullptr;
     return ctx.dst.mgr->Get<StorageTexture>(Dim(), texel_format_, access_, ty);
 }
 

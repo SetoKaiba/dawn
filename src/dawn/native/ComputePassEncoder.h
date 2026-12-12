@@ -65,6 +65,12 @@ class ComputePassEncoder final : public ProgrammableEncoder {
     void APISetPipeline(ComputePipelineBase* pipeline);
 
     void APISetResourceTable(ResourceTableBase* table);
+    void APISetResourceUsage(ResourceTableBase* table,
+                             TextureBase* texture,
+                             wgpu::ResourceTableUsage usage);
+    void APISetBufferUsage(ResourceTableBase* table,
+                           BufferBase* buffer,
+                           wgpu::ResourceTableUsage usage);
 
     void APISetBindGroup(uint32_t groupIndex,
                          BindGroupBase* group,

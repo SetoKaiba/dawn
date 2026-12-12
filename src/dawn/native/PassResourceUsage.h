@@ -79,6 +79,7 @@ struct SyncScopeResourceUsage {
 
     RAW_PTR_EXCLUSION std::vector<ExternalTextureBase*> externalTextures;
     raw_ptr<ResourceTableBase> resourceTable;
+    bool usesResourceTableTextures = false;
 };
 
 // Contains all the resource usage data for a compute pass.
@@ -130,6 +131,9 @@ struct CommandBufferResourceUsage {
 
 // Returns a set of writable textures from scope.textures
 absl::flat_hash_set<TextureBase*> GatherWritableTextures(const SyncScopeResourceUsage& scope);
+
+// Returns a set of writable buffers from scope.buffers
+absl::flat_hash_set<BufferBase*> GatherWritableBuffers(const SyncScopeResourceUsage& scope);
 
 }  // namespace dawn::native
 

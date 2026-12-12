@@ -170,6 +170,23 @@ bool IsResourceTable(BuiltinFn f) {
     switch (f) {
         case BuiltinFn::kGetResource:
         case BuiltinFn::kHasResource:
+        case BuiltinFn::kBufferLoad:
+        case BuiltinFn::kBufferLoad2:
+        case BuiltinFn::kBufferLoad4:
+        case BuiltinFn::kBufferStore:
+        case BuiltinFn::kBufferStore2:
+        case BuiltinFn::kBufferStore4:
+        case BuiltinFn::kBufferAtomicLoad:
+        case BuiltinFn::kBufferAtomicStore:
+        case BuiltinFn::kBufferAtomicAdd:
+        case BuiltinFn::kBufferAtomicSub:
+        case BuiltinFn::kBufferAtomicMax:
+        case BuiltinFn::kBufferAtomicMin:
+        case BuiltinFn::kBufferAtomicAnd:
+        case BuiltinFn::kBufferAtomicOr:
+        case BuiltinFn::kBufferAtomicXor:
+        case BuiltinFn::kBufferAtomicExchange:
+        case BuiltinFn::kBufferAtomicCompareExchange:
             return true;
         default:
             return false;

@@ -323,6 +323,9 @@ MaybeError ResourceTable::UpdateResourceBindings(const std::vector<ResourceDiff>
                 };
                 imageWrites.push_back(imageWrite);
                 arrayElements.push_back(uint32_t{diff.slot});
+            },
+            [&](const BufferBinding&) {
+                // Storage buffers in Vulkan ResourceTable are not yet implemented.
             });
     }
 

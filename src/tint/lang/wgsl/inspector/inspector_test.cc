@@ -3758,6 +3758,55 @@ enable chromium_experimental_resource_table;
     EXPECT_EQ(ResourceType::kSampler_comparison, types[1]);
 }
 
+TEST_F(InspectorGetResourceTableInfoTest, ResourceTable_StorageTextures) {
+    auto* src = R"(
+enable chromium_experimental_resource_table;
+
+@compute @workgroup_size(1) fn ep() {
+  _ = hasResource<texture_storage_2d<f32, write>>(0u);
+  textureStore(getResource<texture_storage_2d<i32, read_write>>(1u), vec2<i32>(0, 0), vec4<i32>(1));
+  _ = textureDimensions(getResource<texture_storage_3d<u32, write>>(2u));
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetResourceTableInfo("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(3u, result.size());
+
+    std::vector<ResourceType> types(result.begin(), result.end());
+    std::sort(types.begin(), types.end());
+    EXPECT_EQ(ResourceType::kTextureStorage2d_f32_write, types[0]);
+    EXPECT_EQ(ResourceType::kTextureStorage3d_u32_write, types[1]);
+    EXPECT_EQ(ResourceType::kTextureStorage2d_i32_read_write, types[2]);
+}
+
+TEST_F(InspectorGetResourceTableInfoTest, ResourceTable_StorageBuffers) {
+    auto* src = R"(
+enable chromium_experimental_resource_table;
+
+@compute @workgroup_size(1) fn ep() {
+  _ = hasResource<storage_buffer<read>>(0u);
+  let rw = getResource<storage_buffer<read_write>>(1u);
+  bufferStore(rw, 0u, bufferLoad(getResource<storage_buffer<read>>(0u), 0u));
+}
+)";
+
+    Inspector& inspector = Initialize(src);
+
+    auto result = inspector.GetResourceTableInfo("ep");
+    ASSERT_FALSE(inspector.has_error()) << inspector.error();
+
+    ASSERT_EQ(2u, result.size());
+
+    std::vector<ResourceType> types(result.begin(), result.end());
+    std::sort(types.begin(), types.end());
+    EXPECT_EQ(ResourceType::kStorageBuffer_read, types[0]);
+    EXPECT_EQ(ResourceType::kStorageBuffer_read_write, types[1]);
+}
+
 class InspectorGetSamplerTextureUsesTest : public TestHelper, public testing::Test {
   public:
     using ResultExpectation = std::initializer_list<SamplerTexturePair>;

@@ -89,6 +89,7 @@
 #include "src/tint/lang/core/type/pointer.h"
 #include "src/tint/lang/core/type/resource_table.h"
 #include "src/tint/lang/core/type/sampled_texture.h"
+#include "src/tint/lang/core/type/storage_buffer.h"
 #include "src/tint/lang/core/type/storage_texture.h"
 #include "src/tint/lang/core/type/string.h"
 #include "src/tint/lang/core/type/texture.h"
@@ -210,6 +211,7 @@ class Printer : public tint::TextGenerator {
 
     std::string fill_cooperative_tensor_;
     std::string copy_cooperative_tensor_;
+    std::string buffer_atomic_compare_exchange_;
 
     // We declare type aliases for cooperative tensors using the templated matmul2d operation alias.
     // Build a map from MNK dimensions + input/result types to the set of alias names for that
@@ -1176,6 +1178,150 @@ class Printer : public tint::TextGenerator {
             out << "]." << kResourceName;
             return;
         }
+        if (c->Func() == msl::BuiltinFn::kBufferLoad) {
+            out << "(";
+            EmitValue(out, c->Args()[0]);
+            out << ")[(";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u]";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferLoad2) {
+            out << "uint2(*reinterpret_cast<const device packed_uint2*>((";
+            EmitValue(out, c->Args()[0]);
+            out << ") + ((";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u)))";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferLoad4) {
+            out << "uint4(*reinterpret_cast<const device packed_uint4*>((";
+            EmitValue(out, c->Args()[0]);
+            out << ") + ((";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u)))";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferStore) {
+            out << "(";
+            EmitValue(out, c->Args()[0]);
+            out << ")[(";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u] = ";
+            EmitValue(out, c->Args()[2]);
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferStore2) {
+            out << "*reinterpret_cast<device packed_uint2*>((";
+            EmitValue(out, c->Args()[0]);
+            out << ") + ((";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u)) = packed_uint2(";
+            EmitValue(out, c->Args()[2]);
+            out << ")";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferStore4) {
+            out << "*reinterpret_cast<device packed_uint4*>((";
+            EmitValue(out, c->Args()[0]);
+            out << ") + ((";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u)) = packed_uint4(";
+            EmitValue(out, c->Args()[2]);
+            out << ")";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferAtomicLoad) {
+            out << "atomic_load_explicit(reinterpret_cast<device atomic_uint*>((";
+            EmitValue(out, c->Args()[0]);
+            out << ") + ((";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u)), memory_order_relaxed)";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferAtomicStore) {
+            out << "atomic_store_explicit(reinterpret_cast<device atomic_uint*>((";
+            EmitValue(out, c->Args()[0]);
+            out << ") + ((";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u)), ";
+            EmitValue(out, c->Args()[2]);
+            out << ", memory_order_relaxed)";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferAtomicAdd ||
+            c->Func() == msl::BuiltinFn::kBufferAtomicSub ||
+            c->Func() == msl::BuiltinFn::kBufferAtomicMax ||
+            c->Func() == msl::BuiltinFn::kBufferAtomicMin ||
+            c->Func() == msl::BuiltinFn::kBufferAtomicAnd ||
+            c->Func() == msl::BuiltinFn::kBufferAtomicOr ||
+            c->Func() == msl::BuiltinFn::kBufferAtomicXor ||
+            c->Func() == msl::BuiltinFn::kBufferAtomicExchange) {
+            const char* fn_name = nullptr;
+            switch (c->Func()) {
+                case msl::BuiltinFn::kBufferAtomicAdd:
+                    fn_name = "atomic_fetch_add_explicit";
+                    break;
+                case msl::BuiltinFn::kBufferAtomicSub:
+                    fn_name = "atomic_fetch_sub_explicit";
+                    break;
+                case msl::BuiltinFn::kBufferAtomicMax:
+                    fn_name = "atomic_fetch_max_explicit";
+                    break;
+                case msl::BuiltinFn::kBufferAtomicMin:
+                    fn_name = "atomic_fetch_min_explicit";
+                    break;
+                case msl::BuiltinFn::kBufferAtomicAnd:
+                    fn_name = "atomic_fetch_and_explicit";
+                    break;
+                case msl::BuiltinFn::kBufferAtomicOr:
+                    fn_name = "atomic_fetch_or_explicit";
+                    break;
+                case msl::BuiltinFn::kBufferAtomicXor:
+                    fn_name = "atomic_fetch_xor_explicit";
+                    break;
+                case msl::BuiltinFn::kBufferAtomicExchange:
+                    fn_name = "atomic_exchange_explicit";
+                    break;
+                default:
+                    TINT_IR_UNREACHABLE(ir_);
+            }
+            out << fn_name << "(reinterpret_cast<device atomic_uint*>((";
+            EmitValue(out, c->Args()[0]);
+            out << ") + ((";
+            EmitValue(out, c->Args()[1]);
+            out << ") >> 2u)), ";
+            EmitValue(out, c->Args()[2]);
+            out << ", memory_order_relaxed)";
+            return;
+        }
+        if (c->Func() == msl::BuiltinFn::kBufferAtomicCompareExchange) {
+            if (buffer_atomic_compare_exchange_.empty()) {
+                TINT_SCOPED_ASSIGNMENT(current_buffer_, &preamble_buffer_);
+
+                buffer_atomic_compare_exchange_ =
+                    UniqueIdentifier("tint_buffer_atomic_compare_exchange");
+                Line();
+                Line() << "uint " << buffer_atomic_compare_exchange_
+                       << "(device uint* buf, uint offset, uint cmp, uint val) {";
+                Line() << "  uint expected = cmp;";
+                Line() << "  atomic_compare_exchange_weak_explicit("
+                          "reinterpret_cast<device atomic_uint*>(buf + (offset >> 2u)), "
+                          "&expected, val, memory_order_relaxed, memory_order_relaxed);";
+                Line() << "  return expected;";
+                Line() << "}";
+            }
+            out << buffer_atomic_compare_exchange_ << "(";
+            EmitValue(out, c->Args()[0]);
+            out << ", ";
+            EmitValue(out, c->Args()[1]);
+            out << ", ";
+            EmitValue(out, c->Args()[2]);
+            out << ", ";
+            EmitValue(out, c->Args()[3]);
+            out << ")";
+            return;
+        }
         if (c->Func() == BuiltinFn::kFillCooperativeTensor) {
             if (fill_cooperative_tensor_.empty()) {
                 TINT_SCOPED_ASSIGNMENT(current_buffer_, &preamble_buffer_);
@@ -1640,6 +1786,13 @@ class Printer : public tint::TextGenerator {
             [&](const core::type::Pointer* ptr) { EmitPointerType(out, ptr); },
             [&](const core::type::Sampler*) { out << "sampler"; },  //
             [&](const core::type::Texture* tex) { EmitTextureType(out, tex); },
+            [&](const core::type::StorageBuffer* sb) {
+                if (sb->Access() == core::Access::kRead) {
+                    out << "const device uint*";
+                } else {
+                    out << "device uint*";
+                }
+            },
             [&](const core::type::BindingArray* arr) { EmitBindingArrayType(out, arr); },
             [&](const core::type::Struct* str) {
                 out << StructName(str);

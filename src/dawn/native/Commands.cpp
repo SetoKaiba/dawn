@@ -239,6 +239,17 @@ void FreeCommands(CommandIterator* commands) {
                 cmd->~SetResourceTableCmd();
                 break;
             }
+            case Command::SetResourceTableUsage: {
+                SetResourceTableUsageCmd* cmd = commands->NextCommand<SetResourceTableUsageCmd>();
+                cmd->~SetResourceTableUsageCmd();
+                break;
+            }
+            case Command::SetResourceTableBufferUsage: {
+                SetResourceTableBufferUsageCmd* cmd =
+                    commands->NextCommand<SetResourceTableBufferUsageCmd>();
+                cmd->~SetResourceTableBufferUsageCmd();
+                break;
+            }
             case Command::WriteBuffer: {
                 WriteBufferCmd* write = commands->NextCommand<WriteBufferCmd>();
                 commands->NextData<uint8_t>(write->size);
@@ -417,6 +428,16 @@ void SkipCommand(CommandIterator* commands, Command type) {
             break;
         }
 
+        case Command::SetResourceTableUsage: {
+            commands->NextCommand<SetResourceTableUsageCmd>();
+            break;
+        }
+
+        case Command::SetResourceTableBufferUsage: {
+            commands->NextCommand<SetResourceTableBufferUsageCmd>();
+            break;
+        }
+
         case Command::WriteBuffer: {
             auto cmd = commands->NextCommand<WriteBufferCmd>();
             commands->NextData<uint8_t>(cmd->size);
@@ -541,6 +562,12 @@ SetVertexBufferCmd::~SetVertexBufferCmd() = default;
 
 SetResourceTableCmd::SetResourceTableCmd() = default;
 SetResourceTableCmd::~SetResourceTableCmd() = default;
+
+SetResourceTableUsageCmd::SetResourceTableUsageCmd() = default;
+SetResourceTableUsageCmd::~SetResourceTableUsageCmd() = default;
+
+SetResourceTableBufferUsageCmd::SetResourceTableBufferUsageCmd() = default;
+SetResourceTableBufferUsageCmd::~SetResourceTableBufferUsageCmd() = default;
 
 WriteBufferCmd::WriteBufferCmd() = default;
 WriteBufferCmd::~WriteBufferCmd() = default;

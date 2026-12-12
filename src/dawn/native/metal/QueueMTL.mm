@@ -43,6 +43,7 @@
 #include "src/dawn/native/PhysicalDevice.h"
 #include "src/dawn/native/metal/CommandBufferMTL.h"
 #include "src/dawn/native/metal/DeviceMTL.h"
+#include "src/dawn/native/metal/TextureMTL.h"
 #include "src/dawn/platform/tracing/TraceEvent.h"
 #include "src/utils/compiler.h"
 
@@ -79,6 +80,7 @@ void Queue::DestroyImpl(DestroyReason reason) {
     mLastSubmittedCommands->Reset();
     mCommandQueue = nullptr;
     mSharedFence = nullptr;
+    mInFlightBlitWrittenTextures.clear();
     // Don't free `mMtlSharedEvent` because it can be queried after device destruction for
     // synchronization needs. However, we destroy the `mSharedFence` to release its device ref.
 }
@@ -207,6 +209,58 @@ CommandRecordingContext* Queue::GetPendingCommandContext(SubmitMode submitMode) 
     }
     mCommandContext.MarkUsed();
     return &mCommandContext;
+}
+
+void Queue::RecordTextureBlitWrite(Texture* texture, CommandRecordingContext* commandContext) {
+    if (texture == nullptr) {
+        return;
+    }
+    constexpr wgpu::TextureUsage kDynamicCandidateUsageMask =
+        wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::RenderAttachment;
+    if ((texture->GetInternalUsage() & kDynamicCandidateUsageMask) != wgpu::TextureUsage::None) {
+        return;
+    }
+    if (texture->WasEverInStaticResidencySet() && !texture->IsDynamicallyBlitWritten()) {
+        // One-time promotion: this CopyDst-only texture was previously eligible for the static
+        // MTLResidencySet fast-path and is now being overwritten. Drain any prior in-flight GPU
+        // readers before this Blit to prevent WAR hazards, then move it permanently to dynamic
+        // hazard-tracked residency for all future passes.
+        if (commandContext != nullptr) {
+            commandContext->EndBlit();
+            id<MTLCommandBuffer> cmds = commandContext->GetCommands();
+            const ExecutionSerial lastSubmitted = GetLastSubmittedCommandSerial();
+            if (cmds != nil && mSharedFence != nullptr &&
+                lastSubmitted > GetCompletedCommandSerial()) {
+                [cmds encodeWaitForEvent:mSharedFence->GetMTLSharedEvent()
+                                   value:static_cast<uint64_t>(lastSubmitted)];
+            }
+            commandContext->EncodeExecutionBarrier();
+        }
+        texture->MarkDynamicallyBlitWritten();
+        ++mDynamicTexturePromotionGeneration;
+    }
+    if (!texture->IsDynamicallyBlitWritten()) {
+        mInFlightBlitWrittenTextures[texture] = GetPendingCommandSerial();
+    }
+}
+
+void Queue::ForgetTextureBlitWrite(Texture* texture) {
+    mInFlightBlitWrittenTextures.erase(texture);
+}
+
+const absl::flat_hash_map<Texture*, ExecutionSerial>& Queue::GetInFlightBlitWrittenTextures() {
+    if (!mInFlightBlitWrittenTextures.empty()) {
+        const ExecutionSerial completed = GetCompletedCommandSerial();
+        for (auto it = mInFlightBlitWrittenTextures.begin();
+             it != mInFlightBlitWrittenTextures.end();) {
+            if (it->second <= completed) {
+                mInFlightBlitWrittenTextures.erase(it++);
+            } else {
+                ++it;
+            }
+        }
+    }
+    return mInFlightBlitWrittenTextures;
 }
 
 MaybeError Queue::CheckExecutionError() const {

@@ -29,6 +29,8 @@
 
 #import <Metal/Metal.h>
 
+#include <vector>
+
 #include "partition_alloc/pointers/raw_ptr.h"
 #include "src/dawn/common/NSRef.h"
 #include "src/dawn/native/Error.h"
@@ -75,6 +77,8 @@ class CommandRecordingContext : NonMovable {
     void EndRender();
 
     void WaitForSharedEvent(id<MTLSharedEvent> sharedEvent, uint64_t signaledValue);
+    bool UseResidencySetOnce(id residencySet);
+    void EncodeExecutionBarrier();
 
     MaybeError EncodeSharedEventWorkaround();
 
@@ -84,6 +88,7 @@ class CommandRecordingContext : NonMovable {
     NSPRef<id<MTLBlitCommandEncoder>> mBlit;
     NSPRef<id<MTLComputeCommandEncoder>> mCompute;
     NSPRef<id<MTLRenderCommandEncoder>> mRender;
+    std::vector<NSPRef<id>> mAttachedResidencySets;
 
     // Shared event and signal used to serialize command buffer passes with an immediate signal and
     // wait for workarounds such as the one needed in crbug.com/372698905.

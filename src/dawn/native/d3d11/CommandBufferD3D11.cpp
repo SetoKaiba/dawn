@@ -556,6 +556,16 @@ MaybeError CommandBuffer::Execute(const ScopedSwapStateCommandRecordingContext* 
                 break;
             }
 
+            case Command::SetResourceTableUsage: {
+                mCommands.NextCommand<SetResourceTableUsageCmd>();
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                break;
+            }
+
             default:
                 return DAWN_UNRECOVERABLE_ERROR("Unknown command type: %d", type);
         }
@@ -651,6 +661,16 @@ MaybeError CommandBuffer::ExecuteComputePass(
                 DAWN_ASSERT(cmd->size > 0);
                 Span<const std::byte> data = mCommands.NextData<std::byte>(cmd->size);
                 immediates.SetImmediates(cmd->offset, data);
+                break;
+            }
+
+            case Command::SetResourceTableUsage: {
+                mCommands.NextCommand<SetResourceTableUsageCmd>();
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
                 break;
             }
 

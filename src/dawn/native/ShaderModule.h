@@ -324,6 +324,7 @@ using OverridesMap = absl::flat_hash_map<std::string, Override>;
     X(bool, usesSubgroupMatrix)                                                                   \
     X(bool, usesFineDerivativeBuiltin)                                                            \
     X(bool, usesResourceTable)                                                                    \
+    X(bool, usesResourceTableTextures)                                                            \
     /* Immediate Data block byte size */                                                          \
     X(uint32_t, immediateDataRangeByteSize)                                                       \
     /* Immediate Data block used slots */                                                         \

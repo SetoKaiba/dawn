@@ -429,6 +429,11 @@ void Texture::DestroyImpl(DestroyReason reason) {
     // - It may be called when the last ref to the texture is dropped and the texture
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the texture since there are no other live refs.
+    if (DeviceBase* dev = GetDevice()) {
+        if (QueueBase* q = dev->GetQueue()) {
+            ToBackend(q)->ForgetTextureBlitWrite(this);
+        }
+    }
     TextureBase::DestroyImpl(reason);
     mMtlPlaneTextures.clear();
     mIOSurface = nullptr;
@@ -507,6 +512,7 @@ MaybeError Texture::ClearTexture(CommandRecordingContext* commandContext,
                                  const SubresourceRange& range,
                                  TextureBase::ClearValue clearValue) {
     Device* device = ToBackend(GetDevice());
+    ToBackend(device->GetQueue())->RecordTextureBlitWrite(this, commandContext);
 
     const uint8_t clearColor = (clearValue == TextureBase::ClearValue::Zero) ? 0 : 1;
     const double dClearColor = (clearValue == TextureBase::ClearValue::Zero) ? 0.0 : 1.0;

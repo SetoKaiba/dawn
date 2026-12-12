@@ -60,6 +60,10 @@ CoreBuiltinCall* CoreBuiltinCall::Clone(CloneContext& ctx) {
 tint::core::ir::Instruction::Accesses CoreBuiltinCall::GetSideEffects() const {
     switch (func_) {
         case BuiltinFn::kAtomicLoad:
+        case BuiltinFn::kBufferLoad:
+        case BuiltinFn::kBufferLoad2:
+        case BuiltinFn::kBufferLoad4:
+        case BuiltinFn::kBufferAtomicLoad:
         case BuiltinFn::kInputAttachmentLoad:
         case BuiltinFn::kSubgroupMatrixLoad:
         case BuiltinFn::kTextureSample:
@@ -75,6 +79,9 @@ tint::core::ir::Instruction::Accesses CoreBuiltinCall::GetSideEffects() const {
 
         case BuiltinFn::kSubgroupMatrixStore:
         case BuiltinFn::kTextureStore:
+        case BuiltinFn::kBufferStore:
+        case BuiltinFn::kBufferStore2:
+        case BuiltinFn::kBufferStore4:
             return Accesses{Access::kStore};
 
         case BuiltinFn::kAtomicStore:
@@ -89,6 +96,16 @@ tint::core::ir::Instruction::Accesses CoreBuiltinCall::GetSideEffects() const {
         case BuiltinFn::kAtomicCompareExchangeWeak:
         case BuiltinFn::kAtomicStoreMax:
         case BuiltinFn::kAtomicStoreMin:
+        case BuiltinFn::kBufferAtomicStore:
+        case BuiltinFn::kBufferAtomicAdd:
+        case BuiltinFn::kBufferAtomicSub:
+        case BuiltinFn::kBufferAtomicMax:
+        case BuiltinFn::kBufferAtomicMin:
+        case BuiltinFn::kBufferAtomicAnd:
+        case BuiltinFn::kBufferAtomicOr:
+        case BuiltinFn::kBufferAtomicXor:
+        case BuiltinFn::kBufferAtomicExchange:
+        case BuiltinFn::kBufferAtomicCompareExchange:
         case BuiltinFn::kDpdx:
         case BuiltinFn::kDpdxCoarse:
         case BuiltinFn::kDpdxFine:

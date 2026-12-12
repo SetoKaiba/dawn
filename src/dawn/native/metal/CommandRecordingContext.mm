@@ -70,6 +70,7 @@ MaybeError CommandRecordingContext::PrepareNextCommandBuffer(id<MTLCommandQueue>
         if (mCommands == nil) {
             return DAWN_UNRECOVERABLE_ERROR("Failed to allocate an MTLCommandBuffer");
         }
+        mAttachedResidencySets.clear();
 
         return {};
     }
@@ -84,7 +85,49 @@ NSPRef<id<MTLCommandBuffer>> CommandRecordingContext::AcquireCommands() {
     DAWN_ASSERT(!mInEncoder);
     mNeedsSubmit = false;
     mUsed = false;
+    mAttachedResidencySets.clear();
     return std::move(mCommands);
+}
+
+bool CommandRecordingContext::UseResidencySetOnce(id residencySet) {
+    if (residencySet == nil || mCommands == nullptr) {
+        return false;
+    }
+    if (@available(macos 15.0, ios 18.0, *)) {
+        if (![*mCommands respondsToSelector:@selector(useResidencySet:)]) {
+            return false;
+        }
+        for (const NSPRef<id>& attached : mAttachedResidencySets) {
+            if (attached.Get() == residencySet) {
+                return true;
+            }
+        }
+        // Retain the attached MTLResidencySet until AcquireCommands() so a mid-command-buffer
+        // rebuild + ObjC pointer reuse (ABA) cannot skip useResidencySet: for a newly built set.
+        mAttachedResidencySets.emplace_back(residencySet);
+        [*mCommands useResidencySet:static_cast<id<MTLResidencySet>>(residencySet)];
+        return true;
+    }
+    return false;
+}
+
+void CommandRecordingContext::EncodeExecutionBarrier() {
+    if (mCommands == nullptr) {
+        return;
+    }
+    EndBlit();
+    if (!mSerializeWorkaround.sharedEvent) {
+        id<MTLDevice> mtlDevice = ToBackend(mQueue->GetDevice())->GetMTLDevice();
+        mSerializeWorkaround.sharedEvent.Acquire([mtlDevice newSharedEvent]);
+        if (mSerializeWorkaround.sharedEvent == nil) {
+            return;
+        }
+    }
+    id<MTLSharedEvent> sharedEvent =
+        static_cast<id<MTLSharedEvent>>(*mSerializeWorkaround.sharedEvent);
+    uint64_t signalValue = ++mSerializeWorkaround.signaledValue;
+    [*mCommands encodeSignalEvent:sharedEvent value:signalValue];
+    [*mCommands encodeWaitForEvent:sharedEvent value:signalValue];
 }
 
 id<MTLBlitCommandEncoder> CommandRecordingContext::BeginBlit(MTLBlitPassDescriptor* descriptor) {

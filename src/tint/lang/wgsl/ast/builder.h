@@ -1154,6 +1154,24 @@ class Builder {
                              core::TexelFormat format,
                              core::Access access) const;
 
+        /// @param dims the dimensionality of the texture
+        /// @param subtype the subtype of the format-less storage texture
+        /// @param access the access control of the texture
+        /// @returns the format-less storage texture
+        Type storage_texture(core::type::TextureDimension dims,
+                             Type subtype,
+                             core::Access access) const;
+
+        /// @param source the Source of the node
+        /// @param dims the dimensionality of the texture
+        /// @param subtype the subtype of the format-less storage texture
+        /// @param access the access control of the texture
+        /// @returns the format-less storage texture
+        Type storage_texture(const Source& source,
+                             core::type::TextureDimension dims,
+                             Type subtype,
+                             core::Access access) const;
+
         /// @param format the texel format
         /// @param access the access control
         /// @returns the texel buffer
@@ -1166,6 +1184,15 @@ class Builder {
         Type texel_buffer(const Source& source,
                           core::TexelFormat format,
                           core::Access access) const;
+
+        /// @param access the access control
+        /// @returns the storage buffer handle type
+        Type storage_buffer(core::Access access) const;
+
+        /// @param source the source
+        /// @param access the access control
+        /// @returns the storage buffer handle type
+        Type storage_buffer(const Source& source, core::Access access) const;
 
         /// @param subtype the texture subtype.
         /// @returns the input attachment

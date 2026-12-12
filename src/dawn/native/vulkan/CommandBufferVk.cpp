@@ -1550,6 +1550,19 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* recordingConte
                 break;
             }
 
+            case Command::SetResourceTableUsage: {
+                SetResourceTableUsageCmd* cmd = mCommands.NextCommand<SetResourceTableUsageCmd>();
+                cmd->table->ApplyResourceUsage(cmd->texture.Get(), cmd->usage);
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                SetResourceTableBufferUsageCmd* cmd =
+                    mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
+                break;
+            }
+
             default:
                 break;
         }
@@ -1712,6 +1725,19 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
             case Command::SetResourceTable: {
                 SetResourceTableCmd* cmd = mCommands.NextCommand<SetResourceTableCmd>();
                 state.descriptorSets.SetResourceTable(ToBackend(cmd->table.Get()));
+                break;
+            }
+
+            case Command::SetResourceTableUsage: {
+                SetResourceTableUsageCmd* cmd = mCommands.NextCommand<SetResourceTableUsageCmd>();
+                cmd->table->ApplyResourceUsage(cmd->texture.Get(), cmd->usage);
+                break;
+            }
+
+            case Command::SetResourceTableBufferUsage: {
+                SetResourceTableBufferUsageCmd* cmd =
+                    mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
+                cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
                 break;
             }
 
