@@ -1253,7 +1253,14 @@ MaybeError CommandBuffer::FillCommands(CommandRecordingContext* commandContext) 
                     }
                     commandContext->EndBlit();
                     if (didEmitSync) {
-                        table->EncodeSync(commandContext);
+#if DAWN_METAL_HAS_STAGE_BARRIER_SDK
+                        if (@available(macos 26.0, ios 26.0, *)) {
+                            pendingInterPassBarrier = true;
+                        } else
+#endif
+                        {
+                            table->EncodeSync(commandContext);
+                        }
                     }
                     table->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
                 }
@@ -1885,7 +1892,18 @@ MaybeError CommandBuffer::EncodeComputePass(CommandRecordingContext* commandCont
                                             &didEmitSync));
         commandContext->EndBlit();
         if (didEmitSync) {
-            table->EncodeSync(commandContext);
+#if DAWN_METAL_HAS_STAGE_BARRIER_SDK
+            if (@available(macos 26.0, ios 26.0, *)) {
+                if (pendingInterPassBarrier != nullptr) {
+                    *pendingInterPassBarrier = true;
+                } else {
+                    table->EncodeSync(commandContext);
+                }
+            } else
+#endif
+            {
+                table->EncodeSync(commandContext);
+            }
         }
         table->SetLastUsageSerial(GetDevice()->GetQueue()->GetPendingCommandSerial());
         flushedTables[table] = std::move(writables);
