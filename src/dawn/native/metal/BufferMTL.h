@@ -58,6 +58,8 @@ class Buffer final : public BufferBase {
 
     static uint64_t QueryMaxBufferLength(id<MTLDevice> mtlDevice);
 
+    MaybeError UploadData(uint64_t bufferOffset, Span<const std::byte> data) override;
+
   private:
     using BufferBase::BufferBase;
     MaybeError Initialize(bool mappedAtCreation);

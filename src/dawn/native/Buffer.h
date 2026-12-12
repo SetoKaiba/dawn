@@ -151,6 +151,7 @@ class BufferBase : public SharedResource, public WeakRefSupport<BufferBase> {
     // from ScopedUseBuffer or if ScopedUseBuffer was released from calling this.
     void FinishUse();
 
+    bool IsPersistentlyMapped() const;
     bool IsFullBufferRange(uint64_t offset, uint64_t size) const;
     bool NeedsInitialization() const;
     void MarkUsedInPendingCommands();
@@ -329,6 +330,7 @@ class BufferBase : public SharedResource, public WeakRefSupport<BufferBase> {
     // successful, that MapAsync() must have succeeded. We cannot guarantee, however, that Unmap()
     // did not race with GetMappedRange(), but that is the responsibility of the caller.
     std::atomic<BufferState> mState = BufferState::Unmapped;
+    std::atomic<BufferState> mPreUseState = BufferState::Unmapped;
 
     // A recursive buffer used to implement mappedAtCreation for buffers with non-mappable
     // usage. It is transiently allocated and released when the mappedAtCreation-buffer is

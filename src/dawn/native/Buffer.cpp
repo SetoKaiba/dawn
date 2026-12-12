@@ -614,11 +614,18 @@ wgpu::BufferMapState BufferBase::APIGetMapState() const {
             return wgpu::BufferMapState::Mapped;
         case BufferState::PendingMap:
             return wgpu::BufferMapState::Pending;
+        case BufferState::InUse:
+            if (IsPersistentlyMapped()) {
+                BufferState pre = mPreUseState.load(std::memory_order::relaxed);
+                if (pre == BufferState::Mapped || pre == BufferState::MappedAtCreation) {
+                    return wgpu::BufferMapState::Mapped;
+                }
+            }
+            return wgpu::BufferMapState::Unmapped;
         case BufferState::Unmapped:
             DAWN_CHECK(!mIsHostMapped);
             ABSL_FALLTHROUGH_INTENDED;
         case BufferState::Destroyed:
-        case BufferState::InUse:
         case BufferState::SharedMemoryNoAccess:
             return wgpu::BufferMapState::Unmapped;
         default:
@@ -759,7 +766,27 @@ size_t BufferBase::MapSize() const {
     return mMapSize;
 }
 
+bool BufferBase::IsPersistentlyMapped() const {
+    const bool hasPersistentMap =
+        GetDevice()->HasFeature(Feature::ChromiumExperimentalPersistentMap);
+    const bool hasExtendedUsages =
+        GetDevice()->HasFeature(Feature::BufferMapExtendedUsages) ||
+        GetDevice()->HasFeature(Feature::BufferMapWriteExtendedUsages);
+    const bool hasMappable = bool(mUsage & kMappableBufferUsages);
+    const bool hasNonMappable = bool(mUsage & ~kMappableBufferUsages);
+    return hasPersistentMap && hasExtendedUsages && hasMappable && hasNonMappable &&
+           !mStagingBuffer;
+}
+
 BufferBase::ScopedUseBuffer BufferBase::UseInternal() {
+    BufferState state = mState.load(std::memory_order::acquire);
+    if (IsPersistentlyMapped() &&
+        (state == BufferState::Mapped || state == BufferState::MappedAtCreation)) {
+        mPreUseState.store(state, std::memory_order::relaxed);
+        auto fromState = mState.exchange(BufferState::InUse, std::memory_order::acq_rel);
+        DAWN_CHECK(fromState == BufferState::Mapped || fromState == BufferState::MappedAtCreation);
+        return ScopedUseBuffer(this);
+    }
     auto fromState = mState.exchange(BufferState::InUse, std::memory_order::acq_rel);
     DAWN_CHECK(fromState == BufferState::Unmapped);
     return ScopedUseBuffer(this);
@@ -773,6 +800,11 @@ ResultOrValError<BufferBase::ScopedUseBuffer> BufferBase::ValidateCanUseOnQueueN
             return DAWN_VALIDATION_ERROR("%s used in submit while destroyed.", this);
         case BufferState::Mapped:
         case BufferState::MappedAtCreation:
+            if (IsPersistentlyMapped()) {
+                mPreUseState.store(state, std::memory_order::relaxed);
+                DAWN_TRY(TransitionState(state, BufferState::InUse));
+                return ScopedUseBuffer(this);
+            }
             return DAWN_VALIDATION_ERROR("%s used in submit while mapped.", this);
         case BufferState::PendingMap:
             return DAWN_VALIDATION_ERROR("%s used in submit while pending map.", this);
@@ -781,6 +813,9 @@ ResultOrValError<BufferBase::ScopedUseBuffer> BufferBase::ValidateCanUseOnQueueN
         case BufferState::InUse:
             return DAWN_VALIDATION_ERROR(kConcurrentUseError);
         case BufferState::Unmapped:
+            if (IsPersistentlyMapped()) {
+                mPreUseState.store(BufferState::Unmapped, std::memory_order::relaxed);
+            }
             DAWN_TRY(TransitionState(state, BufferState::InUse));
             return ScopedUseBuffer(this);
     }
@@ -788,7 +823,14 @@ ResultOrValError<BufferBase::ScopedUseBuffer> BufferBase::ValidateCanUseOnQueueN
 }
 
 void BufferBase::FinishUse() {
-    BufferState fromState = mState.exchange(BufferState::Unmapped, std::memory_order::acq_rel);
+    BufferState toState = BufferState::Unmapped;
+    if (IsPersistentlyMapped()) {
+        BufferState pre = mPreUseState.load(std::memory_order::relaxed);
+        if (pre == BufferState::Mapped || pre == BufferState::MappedAtCreation) {
+            toState = pre;
+        }
+    }
+    BufferState fromState = mState.exchange(toState, std::memory_order::acq_rel);
     DAWN_CHECK(fromState == BufferState::InUse);
 }
 
@@ -1135,9 +1177,26 @@ bool BufferBase::CanGetMappedRange(bool writable, size_t offset, size_t size) co
             }
             break;
 
+        case BufferState::InUse:
+            if (IsPersistentlyMapped()) {
+                BufferState pre = mPreUseState.load(std::memory_order::relaxed);
+                if (pre == BufferState::MappedAtCreation) {
+                    break;
+                }
+                if (pre == BufferState::Mapped) {
+                    if (writable && (mMapMode & wgpu::MapMode::Write) == 0) {
+                        GetDevice()->EmitLog(
+                            wgpu::LoggingType::Error,
+                            "GetMappedRange: Mapping is read-only. Use GetConstMappedRange instead.");
+                        return false;
+                    }
+                    break;
+                }
+            }
+            return false;
+
         case BufferState::PendingMap:
         case BufferState::Unmapped:
-        case BufferState::InUse:
         case BufferState::SharedMemoryNoAccess:
         case BufferState::Destroyed:
             return false;

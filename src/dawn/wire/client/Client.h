@@ -34,6 +34,7 @@
 #include <utility>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
 #include "dawn/wire/Wire.h"
 #include "dawn/wire/WireClient.h"
 #include "dawn/wire/WireCmd_autogen.h"
@@ -50,6 +51,7 @@
 
 namespace dawn::wire::client {
 
+class Buffer;
 class Device;
 class MemoryTransferService;
 class EventManager;
@@ -113,6 +115,10 @@ class Client : public ClientBase {
     void Disconnect();
     bool IsDisconnected() const;
 
+    void RegisterPersistentlyMappedBuffer(Buffer* buffer);
+    void UnregisterPersistentlyMappedBuffer(Buffer* buffer);
+    void SyncPersistentlyMappedBuffers();
+
   private:
     void UnregisterAllObjects();
     void ReclaimReservation(ObjectBase* obj, ObjectType type);
@@ -145,6 +151,7 @@ class Client : public ClientBase {
     std::unique_ptr<MemoryTransferService> mOwnedMemoryTransferService = nullptr;
     raw_ptr<MemoryTransferService> mMemoryTransferService = nullptr;
     bool mDisconnected = false;
+    absl::flat_hash_set<Buffer*> mPersistentlyMappedBuffers;
 };
 
 // Right now, the Cmds are implemented with dawn::wire::* structs, but throughout the client code,

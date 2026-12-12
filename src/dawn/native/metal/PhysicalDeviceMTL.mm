@@ -792,9 +792,11 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
 
 #if DAWN_PLATFORM_IS(IOS)
     EnableFeature(Feature::BufferMapExtendedUsages);
+    EnableFeature(Feature::ChromiumExperimentalPersistentMap);
 #else
     if ([*mDevice hasUnifiedMemory]) {
         EnableFeature(Feature::BufferMapExtendedUsages);
+        EnableFeature(Feature::ChromiumExperimentalPersistentMap);
     }
 #endif
 

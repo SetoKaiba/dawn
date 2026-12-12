@@ -31,6 +31,7 @@
 
 #include "src/dawn/common/Compiler.h"
 #include "src/dawn/common/StringViewUtils.h"
+#include "src/dawn/wire/client/Buffer.h"
 #include "src/dawn/wire/client/ClientInlineMemoryTransferService.h"
 #include "src/dawn/wire/client/Device.h"
 
@@ -87,6 +88,7 @@ Client::~Client() {
 }
 
 void Client::UnregisterAllObjects() {
+    mPersistentlyMappedBuffers.clear();
     for (auto& objectList : mObjects) {
         for (auto object : objectList.GetAllObjects()) {
             if (object != nullptr) {
@@ -191,6 +193,20 @@ void Client::Unregister(ObjectBase* obj, ObjectType type) {
 
 void Client::ReclaimReservation(ObjectBase* obj, ObjectType type) {
     mObjects[type].Remove(obj, this);
+}
+
+void Client::RegisterPersistentlyMappedBuffer(Buffer* buffer) {
+    mPersistentlyMappedBuffers.insert(buffer);
+}
+
+void Client::UnregisterPersistentlyMappedBuffer(Buffer* buffer) {
+    mPersistentlyMappedBuffers.erase(buffer);
+}
+
+void Client::SyncPersistentlyMappedBuffers() {
+    for (Buffer* buffer : mPersistentlyMappedBuffers) {
+        buffer->FlushModifiedMappedData();
+    }
 }
 
 }  // namespace dawn::wire::client

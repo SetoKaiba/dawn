@@ -2603,7 +2603,8 @@
             {"value": 63, "name": "adapter properties drm", "tags": ["dawn", "native"]},
             {"value": 64, "name": "dawn allow undefined load store op", "tags": ["dawn", "native"]},
             {"value": 65, "name": "buffer map write extended usages", "tags": ["dawn"]},
-            {"value": 66, "name": "shared buffer memory host pointer", "tags": ["dawn", "native"]}
+            {"value": 66, "name": "shared buffer memory host pointer", "tags": ["dawn", "native"]},
+            {"value": 69, "name": "chromium experimental persistent map", "tags": ["dawn"]}
         ]
     },
     "filter mode": {
