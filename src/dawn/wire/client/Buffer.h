@@ -32,6 +32,7 @@
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "dawn/wire/WireClient.h"
 #include "partition_alloc/pointers/raw_ptr.h"
@@ -76,6 +77,10 @@ class Buffer final : public RefCountedWithExternalCount<ObjectWithEventsBase> {
 
     wgpu::BufferMapState APIGetMapState() const;
 
+    bool IsPersistentlyMapped() const;
+    void FlushModifiedMappedData();
+    void InitializeSnapshot();
+
   private:
     friend class Client;
     class MapAsyncEvent;
@@ -95,10 +100,21 @@ class Buffer final : public RefCountedWithExternalCount<ObjectWithEventsBase> {
         MappedForWrite,
         MappedAtCreation,
     };
+    struct WriteRange {
+        size_t offset = 0;
+        size_t size = 0;
+        std::vector<std::byte> snapshot;
+    };
+    struct ForcedRange {
+        size_t offset = 0;
+        size_t size = 0;
+    };
     struct State {
         bool IsMappedForReading() const;
         bool IsMappedForWriting() const;
         Span<std::byte> GetMappedRange(size_t offset, size_t size) const;
+        void TrackWriteRange(size_t offset, size_t size);
+        void AddForcedRange(size_t offset, size_t size);
 
         bool PendingRequestIs(FutureID futureID) const;
 
@@ -108,6 +124,8 @@ class Buffer final : public RefCountedWithExternalCount<ObjectWithEventsBase> {
         RawSpan<std::byte> mappedData = {};
         size_t mappedOffset = 0;
         size_t mappedSize = 0;
+        std::vector<WriteRange> writeRanges;
+        std::vector<ForcedRange> forcedRanges;
 
         std::shared_ptr<MemoryTransferService::MemoryHandle> memoryHandle = nullptr;
     };
@@ -124,6 +142,8 @@ class Buffer final : public RefCountedWithExternalCount<ObjectWithEventsBase> {
     const wgpu::BufferUsage mUsage;
     const bool mDestructMemoryHandleOnUnmap;
     Ref<Device> mDevice;
+
+    bool mIsPersistentlyMapped = false;
 
     MutexRecursiveProtected<State> mState;
 };

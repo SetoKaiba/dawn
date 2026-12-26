@@ -109,6 +109,7 @@ class CommandEncoder final : public ApiObjectBase {
     void APISetBufferUsage(ResourceTableBase* table,
                            BufferBase* buffer,
                            wgpu::ResourceTableUsage usage);
+    void APIMemoryBarrier();
 
     CommandBufferBase* APIFinish(const CommandBufferDescriptor* descriptor = nullptr);
 

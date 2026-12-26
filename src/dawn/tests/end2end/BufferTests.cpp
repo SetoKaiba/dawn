@@ -2310,5 +2310,1105 @@ DAWN_INSTANTIATE_TEST_P(BufferMapExtendedUsagesTests,
                          OpenGLESBackend({"gl_defer"}), VulkanBackend(), WebGPUBackend()},
                         {MapExtendedUsagesFeature::ReadWrite, MapExtendedUsagesFeature::WriteOnly});
 
+class BufferPersistentMapTests : public DawnTest {
+  protected:
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        std::vector<wgpu::FeatureName> requiredFeatures = {};
+        if (SupportsFeatures({wgpu::FeatureName::BufferMapExtendedUsages,
+                              wgpu::FeatureName::ChromiumExperimentalPersistentMap})) {
+            requiredFeatures.push_back(wgpu::FeatureName::BufferMapExtendedUsages);
+            requiredFeatures.push_back(wgpu::FeatureName::ChromiumExperimentalPersistentMap);
+        }
+        return requiredFeatures;
+    }
+
+    void SetUp() override {
+        DawnTest::SetUp();
+        DAWN_TEST_UNSUPPORTED_IF(
+            !SupportsFeatures({wgpu::FeatureName::BufferMapExtendedUsages,
+                               wgpu::FeatureName::ChromiumExperimentalPersistentMap}));
+    }
+};
+
+TEST_P(BufferPersistentMapTests, PersistentMapWriteStorageAndDispatch) {
+    // 1. Create a persistently mapped buffer with MapWrite | Storage | CopySrc, mappedAtCreation = true.
+    wgpu::BufferDescriptor desc;
+    desc.size = sizeof(uint32_t) * 4;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+    // Verify pointer is non-null and write initial values without unmapping.
+    void* mappedPtr = inputBuffer.GetMappedRange(0, sizeof(uint32_t) * 4);
+    ASSERT_NE(mappedPtr, nullptr);
+    uint32_t* inputData = static_cast<uint32_t*>(mappedPtr);
+    inputData[0] = 11;
+    inputData[1] = 22;
+    inputData[2] = 33;
+    inputData[3] = 44;
+
+    // Output buffers for first and second execution
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = sizeof(uint32_t) * 4;
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outputBuffer1 = device.CreateBuffer(&outDesc);
+    wgpu::Buffer outputBuffer2 = device.CreateBuffer(&outDesc);
+
+    // Compute pipeline that copies input + 100 to output
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32, 4>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 4>;
+
+        @compute @workgroup_size(4)
+        fn main(@builtin(local_invocation_id) LocalInvocationID : vec3<u32>) {
+            let idx = LocalInvocationID.x;
+            outBuf[idx] = inBuf[idx] + 100u;
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::BindGroup bindGroup1 = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, sizeof(uint32_t) * 4}, {1, outputBuffer1, 0, sizeof(uint32_t) * 4}});
+    wgpu::BindGroup bindGroup2 = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, sizeof(uint32_t) * 4}, {1, outputBuffer2, 0, sizeof(uint32_t) * 4}});
+
+    // First execution: submit commands reading inputBuffer WITHOUT unmapping inputBuffer.
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup1);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(111, outputBuffer1, 0);
+        EXPECT_BUFFER_U32_EQ(122, outputBuffer1, 4);
+        EXPECT_BUFFER_U32_EQ(133, outputBuffer1, 8);
+        EXPECT_BUFFER_U32_EQ(144, outputBuffer1, 12);
+    }
+
+    // Wait for the first submit to finish on GPU before reusing the same buffer region.
+    WaitForAllOperations();
+
+    // Second execution: Write new data into the still-mapped host pointer WITHOUT unmapping.
+    inputData[0] = 500;
+    inputData[1] = 600;
+    inputData[2] = 700;
+    inputData[3] = 800;
+
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup2);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(600, outputBuffer2, 0);
+        EXPECT_BUFFER_U32_EQ(700, outputBuffer2, 4);
+        EXPECT_BUFFER_U32_EQ(800, outputBuffer2, 8);
+        EXPECT_BUFFER_U32_EQ(900, outputBuffer2, 12);
+    }
+}
+
+TEST_P(BufferPersistentMapTests, RapidSequentialWritesMultipleSubmits) {
+    constexpr uint32_t kNumElements = 16;
+    constexpr uint32_t kByteSize = kNumElements * sizeof(uint32_t);
+
+    wgpu::BufferDescriptor desc;
+    desc.size = kByteSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+    void* mappedPtr = inputBuffer.GetMappedRange(0, kByteSize);
+    ASSERT_NE(mappedPtr, nullptr);
+    uint32_t* inputData = static_cast<uint32_t*>(mappedPtr);
+
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = kByteSize;
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outputBuffer = device.CreateBuffer(&outDesc);
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32, 16>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 16>;
+
+        @compute @workgroup_size(16)
+        fn main(@builtin(local_invocation_id) LocalInvocationID : vec3<u32>) {
+            let idx = LocalInvocationID.x;
+            outBuf[idx] = inBuf[idx] + 7u;
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, kByteSize}, {1, outputBuffer, 0, kByteSize}});
+
+    // Execute 25 sequential rapid writes and submits across the persistent mapping
+    for (uint32_t iter = 0; iter < 25; ++iter) {
+        for (uint32_t i = 0; i < kNumElements; ++i) {
+            inputData[i] = iter * 1000u + i;
+        }
+
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        for (uint32_t i = 0; i < kNumElements; ++i) {
+            EXPECT_BUFFER_U32_EQ(iter * 1000u + i + 7u, outputBuffer, i * sizeof(uint32_t));
+        }
+
+        WaitForAllOperations();
+    }
+}
+
+TEST_P(BufferPersistentMapTests, EdgeCaseSizesAndLeftoverBytes) {
+    // 1. Edge-case size: 20 bytes (5 uint32 elements, NOT a multiple of 8, tests leftover byte scanning)
+    {
+        constexpr uint32_t kSize = 20;
+        wgpu::BufferDescriptor desc;
+        desc.size = kSize;
+        desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+        desc.mappedAtCreation = true;
+        wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+        uint32_t* inputData = static_cast<uint32_t*>(inputBuffer.GetMappedRange(0, kSize));
+        ASSERT_NE(inputData, nullptr);
+        inputData[0] = 10;
+        inputData[1] = 20;
+        inputData[2] = 30;
+        inputData[3] = 40;
+        inputData[4] = 50;
+
+        wgpu::BufferDescriptor outDesc;
+        outDesc.size = kSize;
+        outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+        wgpu::Buffer outputBuffer = device.CreateBuffer(&outDesc);
+
+        wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+            @group(0) @binding(0) var<storage, read> inBuf : array<u32, 5>;
+            @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 5>;
+
+            @compute @workgroup_size(5)
+            fn main(@builtin(local_invocation_id) LocalInvocationID : vec3<u32>) {
+                let idx = LocalInvocationID.x;
+                outBuf[idx] = inBuf[idx] + 100u;
+            }
+        )");
+
+        wgpu::ComputePipelineDescriptor pipelineDesc;
+        pipelineDesc.compute.module = module;
+        wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+        wgpu::BindGroup bindGroup = utils::MakeBindGroup(
+            device, pipeline.GetBindGroupLayout(0),
+            {{0, inputBuffer, 0, kSize}, {1, outputBuffer, 0, kSize}});
+
+        // First submit: verify all 5 elements
+        {
+            wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+            wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, bindGroup);
+            pass.DispatchWorkgroups(1);
+            pass.End();
+            wgpu::CommandBuffer commands = encoder.Finish();
+            queue.Submit(1, &commands);
+
+            EXPECT_BUFFER_U32_EQ(110, outputBuffer, 0);
+            EXPECT_BUFFER_U32_EQ(120, outputBuffer, 4);
+            EXPECT_BUFFER_U32_EQ(130, outputBuffer, 8);
+            EXPECT_BUFFER_U32_EQ(140, outputBuffer, 12);
+            EXPECT_BUFFER_U32_EQ(150, outputBuffer, 16);
+        }
+
+        WaitForAllOperations();
+
+        // Second submit: modify ONLY the 5th element (offset 16..19, leftover bytes)
+        inputData[4] = 950;
+        {
+            wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+            wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, bindGroup);
+            pass.DispatchWorkgroups(1);
+            pass.End();
+            wgpu::CommandBuffer commands = encoder.Finish();
+            queue.Submit(1, &commands);
+
+            EXPECT_BUFFER_U32_EQ(110, outputBuffer, 0);
+            EXPECT_BUFFER_U32_EQ(120, outputBuffer, 4);
+            EXPECT_BUFFER_U32_EQ(130, outputBuffer, 8);
+            EXPECT_BUFFER_U32_EQ(140, outputBuffer, 12);
+            EXPECT_BUFFER_U32_EQ(1050, outputBuffer, 16);
+        }
+
+        WaitForAllOperations();
+
+        // Third submit: modify ONLY the 1st element (offset 0..3, word 0)
+        inputData[0] = 770;
+        {
+            wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+            wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, bindGroup);
+            pass.DispatchWorkgroups(1);
+            pass.End();
+            wgpu::CommandBuffer commands = encoder.Finish();
+            queue.Submit(1, &commands);
+
+            EXPECT_BUFFER_U32_EQ(870, outputBuffer, 0);
+            EXPECT_BUFFER_U32_EQ(120, outputBuffer, 4);
+            EXPECT_BUFFER_U32_EQ(130, outputBuffer, 8);
+            EXPECT_BUFFER_U32_EQ(140, outputBuffer, 12);
+            EXPECT_BUFFER_U32_EQ(1050, outputBuffer, 16);
+        }
+
+        WaitForAllOperations();
+
+        // Fourth submit: modify NOTHING (zero dirty range check)
+        {
+            wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+            wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, bindGroup);
+            pass.DispatchWorkgroups(1);
+            pass.End();
+            wgpu::CommandBuffer commands = encoder.Finish();
+            queue.Submit(1, &commands);
+
+            EXPECT_BUFFER_U32_EQ(870, outputBuffer, 0);
+            EXPECT_BUFFER_U32_EQ(120, outputBuffer, 4);
+            EXPECT_BUFFER_U32_EQ(130, outputBuffer, 8);
+            EXPECT_BUFFER_U32_EQ(140, outputBuffer, 12);
+            EXPECT_BUFFER_U32_EQ(1050, outputBuffer, 16);
+        }
+    }
+
+    // 2. Edge-case size: 4 bytes (1 uint32 element, wordCount == 0)
+    {
+        constexpr uint32_t kSize = 4;
+        wgpu::BufferDescriptor desc;
+        desc.size = kSize;
+        desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+        desc.mappedAtCreation = true;
+        wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+        uint32_t* inputData = static_cast<uint32_t*>(inputBuffer.GetMappedRange(0, kSize));
+        ASSERT_NE(inputData, nullptr);
+        inputData[0] = 321;
+
+        wgpu::BufferDescriptor outDesc;
+        outDesc.size = kSize;
+        outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+        wgpu::Buffer outputBuffer = device.CreateBuffer(&outDesc);
+
+        wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+            @group(0) @binding(0) var<storage, read> inBuf : array<u32, 1>;
+            @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 1>;
+
+            @compute @workgroup_size(1)
+            fn main() {
+                outBuf[0] = inBuf[0] * 2u;
+            }
+        )");
+
+        wgpu::ComputePipelineDescriptor pipelineDesc;
+        pipelineDesc.compute.module = module;
+        wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+        wgpu::BindGroup bindGroup = utils::MakeBindGroup(
+            device, pipeline.GetBindGroupLayout(0),
+            {{0, inputBuffer, 0, kSize}, {1, outputBuffer, 0, kSize}});
+
+        {
+            wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+            wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, bindGroup);
+            pass.DispatchWorkgroups(1);
+            pass.End();
+            wgpu::CommandBuffer commands = encoder.Finish();
+            queue.Submit(1, &commands);
+
+            EXPECT_BUFFER_U32_EQ(642, outputBuffer, 0);
+        }
+
+        WaitForAllOperations();
+
+        inputData[0] = 777;
+        {
+            wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+            wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, bindGroup);
+            pass.DispatchWorkgroups(1);
+            pass.End();
+            wgpu::CommandBuffer commands = encoder.Finish();
+            queue.Submit(1, &commands);
+
+            EXPECT_BUFFER_U32_EQ(1554, outputBuffer, 0);
+        }
+    }
+}
+
+TEST_P(BufferPersistentMapTests, LargeBuffer16MBSparseWrites) {
+    constexpr uint32_t kBufferSize = 16 * 1024 * 1024; // 16 MB
+    constexpr uint32_t kTotalElements = kBufferSize / sizeof(uint32_t); // 4M elements
+
+    wgpu::BufferDescriptor desc;
+    desc.size = kBufferSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+    uint32_t* inputData = static_cast<uint32_t*>(inputBuffer.GetMappedRange(0, kBufferSize));
+    ASSERT_NE(inputData, nullptr);
+
+    constexpr uint32_t idx0 = 0;
+    constexpr uint32_t idx1 = 1000000;
+    constexpr uint32_t idx2 = kTotalElements - 1; // 4194303 (offset 16777212)
+
+    inputData[idx0] = 1111;
+    inputData[idx1] = 2222;
+    inputData[idx2] = 3333;
+
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = 3 * sizeof(uint32_t);
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outputBuffer = device.CreateBuffer(&outDesc);
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 3>;
+
+        @compute @workgroup_size(1)
+        fn main() {
+            outBuf[0] = inBuf[0];
+            outBuf[1] = inBuf[1000000];
+            outBuf[2] = inBuf[4194303];
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, kBufferSize}, {1, outputBuffer, 0, 3 * sizeof(uint32_t)}});
+
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(1111, outputBuffer, 0);
+        EXPECT_BUFFER_U32_EQ(2222, outputBuffer, 4);
+        EXPECT_BUFFER_U32_EQ(3333, outputBuffer, 8);
+    }
+
+    WaitForAllOperations();
+
+    // Sparse update ONLY the very last element at boundary
+    inputData[idx2] = 999999;
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(1111, outputBuffer, 0);
+        EXPECT_BUFFER_U32_EQ(2222, outputBuffer, 4);
+        EXPECT_BUFFER_U32_EQ(999999, outputBuffer, 8);
+    }
+}
+
+TEST_P(BufferPersistentMapTests, InterleavedGetMappedRangeCalls) {
+    constexpr uint32_t kSize = 16;
+    wgpu::BufferDescriptor desc;
+    desc.size = kSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+    uint32_t* inputData = static_cast<uint32_t*>(inputBuffer.GetMappedRange(0, kSize));
+    ASSERT_NE(inputData, nullptr);
+    inputData[0] = 10;
+    inputData[1] = 20;
+    inputData[2] = 30;
+    inputData[3] = 40;
+
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = kSize;
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outputBuffer = device.CreateBuffer(&outDesc);
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32, 4>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 4>;
+
+        @compute @workgroup_size(4)
+        fn main(@builtin(local_invocation_id) LocalInvocationID : vec3<u32>) {
+            let idx = LocalInvocationID.x;
+            outBuf[idx] = inBuf[idx] + 1u;
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, kSize}, {1, outputBuffer, 0, kSize}});
+
+    // Submit 1
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(11, outputBuffer, 0);
+        EXPECT_BUFFER_U32_EQ(21, outputBuffer, 4);
+        EXPECT_BUFFER_U32_EQ(31, outputBuffer, 8);
+        EXPECT_BUFFER_U32_EQ(41, outputBuffer, 12);
+    }
+
+    WaitForAllOperations();
+
+    // Interleaved GetMappedRange calls while persistently mapped:
+    // 1. Full range query again
+    void* fullRange = inputBuffer.GetMappedRange(0, kSize);
+    ASSERT_NE(fullRange, nullptr);
+    static_cast<uint32_t*>(fullRange)[0] = 100;
+
+    // 2. Subrange query (offset 8, size 8)
+    void* subRange = inputBuffer.GetMappedRange(8, 8);
+    ASSERT_NE(subRange, nullptr);
+    uint32_t* subData = static_cast<uint32_t*>(subRange);
+    subData[0] = 300; // corresponds to element 2 (offset 8)
+    subData[1] = 400; // corresponds to element 3 (offset 12)
+
+    // Verify map state is still Mapped
+    EXPECT_EQ(inputBuffer.GetMapState(), wgpu::BufferMapState::Mapped);
+
+    // Submit 2
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(101, outputBuffer, 0);
+        EXPECT_BUFFER_U32_EQ(21, outputBuffer, 4);
+        EXPECT_BUFFER_U32_EQ(301, outputBuffer, 8);
+        EXPECT_BUFFER_U32_EQ(401, outputBuffer, 12);
+    }
+}
+
+TEST_P(BufferPersistentMapTests, MapAsyncPersistentMapping) {
+    constexpr uint32_t kSize = 16;
+    wgpu::BufferDescriptor desc;
+    desc.size = kSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = false;
+    wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+    bool mapCompleted = false;
+    wgpu::Future future = inputBuffer.MapAsync(
+        wgpu::MapMode::Write, 0, kSize, wgpu::CallbackMode::AllowProcessEvents,
+        [&mapCompleted](wgpu::MapAsyncStatus status, wgpu::StringView) {
+            ASSERT_EQ(status, wgpu::MapAsyncStatus::Success);
+            mapCompleted = true;
+        });
+
+    while (!mapCompleted) {
+        WaitABit();
+    }
+
+    uint32_t* inputData = static_cast<uint32_t*>(inputBuffer.GetMappedRange(0, kSize));
+    ASSERT_NE(inputData, nullptr);
+    inputData[0] = 50;
+    inputData[1] = 60;
+    inputData[2] = 70;
+    inputData[3] = 80;
+
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = kSize;
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outputBuffer = device.CreateBuffer(&outDesc);
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32, 4>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 4>;
+
+        @compute @workgroup_size(4)
+        fn main(@builtin(local_invocation_id) LocalInvocationID : vec3<u32>) {
+            let idx = LocalInvocationID.x;
+            outBuf[idx] = inBuf[idx] * 3u;
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, kSize}, {1, outputBuffer, 0, kSize}});
+
+    // Submit 1 without unmapping
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(150, outputBuffer, 0);
+        EXPECT_BUFFER_U32_EQ(180, outputBuffer, 4);
+        EXPECT_BUFFER_U32_EQ(210, outputBuffer, 8);
+        EXPECT_BUFFER_U32_EQ(240, outputBuffer, 12);
+    }
+
+    WaitForAllOperations();
+
+    // Write new values into permanently mapped pointer without unmapping
+    inputData[0] = 100;
+    inputData[1] = 200;
+    inputData[2] = 300;
+    inputData[3] = 400;
+
+    // Submit 2
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(300, outputBuffer, 0);
+        EXPECT_BUFFER_U32_EQ(600, outputBuffer, 4);
+        EXPECT_BUFFER_U32_EQ(900, outputBuffer, 8);
+        EXPECT_BUFFER_U32_EQ(1200, outputBuffer, 12);
+    }
+}
+
+TEST_P(BufferPersistentMapTests, WirePartialMidBufferAndNonContiguousUpdates) {
+    constexpr uint32_t kBufferSize = 64 * 1024; // 64 KB
+    constexpr uint32_t kNumElements = kBufferSize / sizeof(uint32_t); // 16384 elements
+
+    wgpu::BufferDescriptor desc;
+    desc.size = kBufferSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer inputBuffer = device.CreateBuffer(&desc);
+
+    uint32_t* inputData = static_cast<uint32_t*>(inputBuffer.GetMappedRange(0, kBufferSize));
+    ASSERT_NE(inputData, nullptr);
+
+    for (uint32_t i = 0; i < kNumElements; ++i) {
+        inputData[i] = 0x10000000u + i;
+    }
+
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = kBufferSize;
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outputBuffer1 = device.CreateBuffer(&outDesc);
+    wgpu::Buffer outputBuffer2 = device.CreateBuffer(&outDesc);
+    wgpu::Buffer outputBuffer3 = device.CreateBuffer(&outDesc);
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32>;
+
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) GlobalInvocationID : vec3<u32>) {
+            let idx = GlobalInvocationID.x;
+            if (idx < 16384u) {
+                outBuf[idx] = inBuf[idx];
+            }
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::BindGroup bindGroup1 = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, kBufferSize}, {1, outputBuffer1, 0, kBufferSize}});
+    wgpu::BindGroup bindGroup2 = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, kBufferSize}, {1, outputBuffer2, 0, kBufferSize}});
+    wgpu::BindGroup bindGroup3 = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, inputBuffer, 0, kBufferSize}, {1, outputBuffer3, 0, kBufferSize}});
+
+    // Submit 1: verify initial full buffer state
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup1);
+        pass.DispatchWorkgroups(256);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 0, outputBuffer1, 0);
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 255, outputBuffer1, 255 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 256, outputBuffer1, 256 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 2048, outputBuffer1, 2048 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 16383, outputBuffer1, 16383 * sizeof(uint32_t));
+    }
+
+    WaitForAllOperations();
+
+    // Partial mid-buffer update: update offset 1020 (idx 255), offset 1024 (idx 256), and offset 8192 (idx 2048)
+    inputData[255] = 0x55AA55AAu;
+    inputData[256] = 0xAA55AA55u;
+    inputData[2048] = 0x12345678u;
+
+    // Submit 2
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup2);
+        pass.DispatchWorkgroups(256);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 0, outputBuffer2, 0);
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 254, outputBuffer2, 254 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x55AA55AAu, outputBuffer2, 255 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0xAA55AA55u, outputBuffer2, 256 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 257, outputBuffer2, 257 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 1000, outputBuffer2, 1000 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x12345678u, outputBuffer2, 2048 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 2049, outputBuffer2, 2049 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 16383, outputBuffer2, 16383 * sizeof(uint32_t));
+    }
+
+    WaitForAllOperations();
+
+    // Submit 3: zero modifications cleanly without crashing or corrupting data
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup3);
+        pass.DispatchWorkgroups(256);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 0, outputBuffer3, 0);
+        EXPECT_BUFFER_U32_EQ(0x55AA55AAu, outputBuffer3, 255 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0xAA55AA55u, outputBuffer3, 256 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x12345678u, outputBuffer3, 2048 * sizeof(uint32_t));
+        EXPECT_BUFFER_U32_EQ(0x10000000u + 16383, outputBuffer3, 16383 * sizeof(uint32_t));
+    }
+}
+
+TEST_P(BufferPersistentMapTests, DirectWriteUninitializedBufferLazyClear) {
+    constexpr uint32_t kBufferSize = 1024;
+    wgpu::BufferDescriptor desc;
+    desc.size = kBufferSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
+    desc.mappedAtCreation = false; // Uninitialized buffer!
+    wgpu::Buffer buffer = device.CreateBuffer(&desc);
+
+    constexpr uint32_t kVal1 = 0xDEADBEEFu;
+    constexpr uint32_t kVal2 = 0xBEEFCAFEu;
+    queue.WriteBuffer(buffer, 128, &kVal1, sizeof(kVal1));
+    queue.WriteBuffer(buffer, 512, &kVal2, sizeof(kVal2));
+
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 0);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 124);
+    EXPECT_BUFFER_U32_EQ(kVal1, buffer, 128);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 132);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 508);
+    EXPECT_BUFFER_U32_EQ(kVal2, buffer, 512);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 516);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 1020);
+}
+
+TEST_P(BufferPersistentMapTests, DirectWriteInitializedBuffer) {
+    constexpr uint32_t kBufferSize = 1024;
+    wgpu::BufferDescriptor desc;
+    desc.size = kBufferSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
+    desc.mappedAtCreation = true; // Initialized at creation!
+    wgpu::Buffer buffer = device.CreateBuffer(&desc);
+
+    constexpr uint32_t kVal1 = 0xDEADBEEFu;
+    constexpr uint32_t kVal2 = 0xBEEFCAFEu;
+    queue.WriteBuffer(buffer, 128, &kVal1, sizeof(kVal1));
+    queue.WriteBuffer(buffer, 512, &kVal2, sizeof(kVal2));
+
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 0);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 124);
+    EXPECT_BUFFER_U32_EQ(kVal1, buffer, 128);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 132);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 508);
+    EXPECT_BUFFER_U32_EQ(kVal2, buffer, 512);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 516);
+    EXPECT_BUFFER_U32_EQ(0u, buffer, 1020);
+}
+
+
+
+TEST_P(BufferPersistentMapTests, MultipleBuffersAndLifecycle) {
+    constexpr uint32_t kSizeA = 32;
+    constexpr uint32_t kSizeB = 64;
+    constexpr uint32_t kSizeC = 16;
+
+    wgpu::BufferDescriptor descA;
+    descA.size = kSizeA;
+    descA.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    descA.mappedAtCreation = true;
+    wgpu::Buffer bufA = device.CreateBuffer(&descA);
+
+    wgpu::BufferDescriptor descB;
+    descB.size = kSizeB;
+    descB.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    descB.mappedAtCreation = true;
+    wgpu::Buffer bufB = device.CreateBuffer(&descB);
+
+    wgpu::BufferDescriptor descC;
+    descC.size = kSizeC;
+    descC.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    descC.mappedAtCreation = true;
+    wgpu::Buffer bufC = device.CreateBuffer(&descC);
+
+    uint32_t* ptrA = static_cast<uint32_t*>(bufA.GetMappedRange(0, kSizeA));
+    uint32_t* ptrB = static_cast<uint32_t*>(bufB.GetMappedRange(0, kSizeB));
+    uint32_t* ptrC = static_cast<uint32_t*>(bufC.GetMappedRange(0, kSizeC));
+
+    ptrA[0] = 10;
+    ptrB[0] = 20;
+    ptrC[0] = 30;
+
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = 3 * sizeof(uint32_t);
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> a : array<u32>;
+        @group(0) @binding(1) var<storage, read> b : array<u32>;
+        @group(0) @binding(2) var<storage, read> c : array<u32>;
+        @group(0) @binding(3) var<storage, read_write> out : array<u32, 3>;
+
+        @compute @workgroup_size(1)
+        fn main() {
+            out[0] = a[0];
+            out[1] = b[0];
+            out[2] = c[0];
+        }
+    )");
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, bufA, 0, kSizeA}, {1, bufB, 0, kSizeB}, {2, bufC, 0, kSizeC}, {3, outBuf, 0, 3 * sizeof(uint32_t)}});
+
+    // Submit 1: reading all three
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bindGroup);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(10, outBuf, 0);
+        EXPECT_BUFFER_U32_EQ(20, outBuf, 4);
+        EXPECT_BUFFER_U32_EQ(30, outBuf, 8);
+    }
+
+    WaitForAllOperations();
+
+    // Now unmap bufB and destroy bufC
+    bufB.Unmap();
+    bufC.Destroy();
+
+    // Modify bufA (which remains persistently mapped)
+    ptrA[0] = 999;
+
+    // Shader reading only bufA
+    wgpu::ShaderModule moduleA = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> a : array<u32>;
+        @group(0) @binding(1) var<storage, read_write> out : array<u32, 1>;
+
+        @compute @workgroup_size(1)
+        fn main() {
+            out[0] = a[0] + 1u;
+        }
+    )");
+    wgpu::ComputePipelineDescriptor pipelineDescA;
+    pipelineDescA.compute.module = moduleA;
+    wgpu::ComputePipeline pipelineA = device.CreateComputePipeline(&pipelineDescA);
+
+    wgpu::BufferDescriptor outDescA;
+    outDescA.size = sizeof(uint32_t);
+    outDescA.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outBufA = device.CreateBuffer(&outDescA);
+
+    wgpu::BindGroup bindGroupA = utils::MakeBindGroup(
+        device, pipelineA.GetBindGroupLayout(0),
+        {{0, bufA, 0, kSizeA}, {1, outBufA, 0, sizeof(uint32_t)}});
+
+    // Submit 2: bufA continues to sync and execute without issues
+    {
+        wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+        pass.SetPipeline(pipelineA);
+        pass.SetBindGroup(0, bindGroupA);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
+
+        EXPECT_BUFFER_U32_EQ(1000, outBufA, 0);
+    }
+}
+
+TEST_P(BufferPersistentMapTests, DirectWriteUninitializedBufferFullOverwrite) {
+    constexpr uint32_t kBufferSize = 64;
+    wgpu::BufferDescriptor desc;
+    desc.size = kBufferSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
+    desc.mappedAtCreation = false;
+    wgpu::Buffer buffer = device.CreateBuffer(&desc);
+
+    std::vector<uint32_t> data(kBufferSize / sizeof(uint32_t), 0xCAFEBABEu);
+    queue.WriteBuffer(buffer, 0, data.data(), kBufferSize);
+
+    for (uint32_t i = 0; i < kBufferSize / sizeof(uint32_t); ++i) {
+        EXPECT_BUFFER_U32_EQ(0xCAFEBABEu, buffer, i * sizeof(uint32_t));
+    }
+}
+
+TEST_P(BufferPersistentMapTests, MapAsyncNonZeroOffsetPersistentMapping) {
+    constexpr uint32_t kBufferSize = 64;
+    constexpr uint32_t kMapOffset = 32;
+    constexpr uint32_t kMapSize = 32;
+
+    wgpu::BufferDescriptor desc;
+    desc.size = kBufferSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = false;
+    wgpu::Buffer buffer = device.CreateBuffer(&desc);
+
+    bool mapCompleted = false;
+    buffer.MapAsync(
+        wgpu::MapMode::Write, kMapOffset, kMapSize, wgpu::CallbackMode::AllowProcessEvents,
+        [&mapCompleted](wgpu::MapAsyncStatus status, wgpu::StringView) {
+            ASSERT_EQ(status, wgpu::MapAsyncStatus::Success);
+            mapCompleted = true;
+        });
+    while (!mapCompleted) {
+        WaitABit();
+    }
+
+    uint32_t* mappedPtr = static_cast<uint32_t*>(buffer.GetMappedRange(kMapOffset, kMapSize));
+    ASSERT_NE(mappedPtr, nullptr);
+    mappedPtr[0] = 0x11223344;
+    mappedPtr[7] = 0x55667788;
+
+    // Submit 1 without unmapping
+    wgpu::BufferDescriptor outDesc;
+    outDesc.size = kMapSize;
+    outDesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer outBuf = device.CreateBuffer(&outDesc);
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read> inBuf : array<u32>;
+        @group(0) @binding(1) var<storage, read_write> outBuf : array<u32, 8>;
+
+        @compute @workgroup_size(1)
+        fn main() {
+            outBuf[0] = inBuf[8]; // offset 32 / 4 = index 8
+            outBuf[7] = inBuf[15]; // offset 60 / 4 = index 15
+        }
+    )");
+    wgpu::ComputePipelineDescriptor pDesc;
+    pDesc.compute.module = module;
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pDesc);
+
+    wgpu::BindGroup bg = utils::MakeBindGroup(
+        device, pipeline.GetBindGroupLayout(0),
+        {{0, buffer, 0, kBufferSize}, {1, outBuf, 0, kMapSize}});
+
+    {
+        wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+        wgpu::ComputePassEncoder pass = enc.BeginComputePass();
+        pass.SetPipeline(pipeline);
+        pass.SetBindGroup(0, bg);
+        pass.DispatchWorkgroups(1);
+        pass.End();
+        wgpu::CommandBuffer cmd = enc.Finish();
+        queue.Submit(1, &cmd);
+
+        EXPECT_BUFFER_U32_EQ(0x11223344, outBuf, 0);
+        EXPECT_BUFFER_U32_EQ(0x55667788, outBuf, 7 * sizeof(uint32_t));
+    }
+}
+
+TEST_P(BufferPersistentMapTests, PersistentMapByteLevelSubWordWrites) {
+    constexpr uint32_t kBufferSize = 16;
+    wgpu::BufferDescriptor desc;
+    desc.size = kBufferSize;
+    desc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc;
+    desc.mappedAtCreation = true;
+    wgpu::Buffer buffer = device.CreateBuffer(&desc);
+
+    uint8_t* bytePtr = static_cast<uint8_t*>(buffer.GetMappedRange(0, kBufferSize));
+    for (uint8_t i = 0; i < 16; ++i) {
+        bytePtr[i] = i + 1;
+    }
+
+    // Modify only odd byte offsets 1, 5, 9, 13
+    bytePtr[1] = 0xAA;
+    bytePtr[5] = 0xBB;
+    bytePtr[9] = 0xCC;
+    bytePtr[13] = 0xDD;
+
+    EXPECT_BUFFER_U32_EQ(0x0403AA01u, buffer, 0);
+    EXPECT_BUFFER_U32_EQ(0x0807BB05u, buffer, 4);
+    EXPECT_BUFFER_U32_EQ(0x0C0BCC09u, buffer, 8);
+    EXPECT_BUFFER_U32_EQ(0x100FDD0Du, buffer, 12);
+}
+
+DAWN_INSTANTIATE_TEST(BufferPersistentMapTests,
+                      D3D11Backend(),
+                      D3D12Backend(),
+                      MetalBackend(),
+                      OpenGLBackend(),
+                      OpenGLESBackend(),
+                      VulkanBackend());
+
+class BufferExtendedUsagesWithoutPersistentMapTests : public DawnTest {
+  protected:
+    std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
+        std::vector<wgpu::FeatureName> requiredFeatures = {};
+        if (SupportsFeatures({wgpu::FeatureName::BufferMapExtendedUsages})) {
+            requiredFeatures.push_back(wgpu::FeatureName::BufferMapExtendedUsages);
+        }
+        return requiredFeatures;
+    }
+
+    void SetUp() override {
+        DawnTest::SetUp();
+        DAWN_TEST_UNSUPPORTED_IF(!SupportsFeatures({wgpu::FeatureName::BufferMapExtendedUsages}));
+    }
+};
+
+// Verify that BufferMapExtendedUsages without ChromiumExperimentalPersistentMap preserves standard
+// WebGPU semantics: mapped buffers fail submission until manually unmapped.
+TEST_P(BufferExtendedUsagesWithoutPersistentMapTests,
+       MappedBufferSubmitFailsWithoutUnmapAndSucceedsAfterUnmap) {
+    ASSERT_TRUE(device.HasFeature(wgpu::FeatureName::BufferMapExtendedUsages));
+    ASSERT_FALSE(device.HasFeature(wgpu::FeatureName::ChromiumExperimentalPersistentMap));
+
+    wgpu::BufferDescriptor srcDesc;
+    srcDesc.size = sizeof(uint32_t) * 4;
+    srcDesc.usage = wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::Storage |
+                    wgpu::BufferUsage::CopySrc;
+    srcDesc.mappedAtCreation = true;
+    wgpu::Buffer src = device.CreateBuffer(&srcDesc);
+
+    uint32_t* mapped = static_cast<uint32_t*>(src.GetMappedRange(0, sizeof(uint32_t) * 4));
+    ASSERT_NE(mapped, nullptr);
+    mapped[0] = 10u;
+    mapped[1] = 20u;
+    mapped[2] = 30u;
+    mapped[3] = 40u;
+
+    wgpu::BufferDescriptor dstDesc;
+    dstDesc.size = sizeof(uint32_t) * 4;
+    dstDesc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
+    wgpu::Buffer dst = device.CreateBuffer(&dstDesc);
+
+    auto makeCopyCmd = [&]() {
+        wgpu::CommandEncoder enc = device.CreateCommandEncoder();
+        enc.CopyBufferToBuffer(src, 0, dst, 0, sizeof(uint32_t) * 4);
+        return enc.Finish();
+    };
+
+    wgpu::CommandBuffer cmdWhileMapped = makeCopyCmd();
+    ASSERT_DEVICE_ERROR(queue.Submit(1, &cmdWhileMapped));
+
+    src.Unmap();
+    wgpu::CommandBuffer cmdAfterUnmap = makeCopyCmd();
+    queue.Submit(1, &cmdAfterUnmap);
+
+    EXPECT_BUFFER_U32_EQ(10u, dst, 0);
+    EXPECT_BUFFER_U32_EQ(20u, dst, 4);
+    EXPECT_BUFFER_U32_EQ(30u, dst, 8);
+    EXPECT_BUFFER_U32_EQ(40u, dst, 12);
+}
+
+DAWN_INSTANTIATE_TEST(BufferExtendedUsagesWithoutPersistentMapTests,
+                      D3D11Backend(),
+                      D3D12Backend(),
+                      MetalBackend(),
+                      OpenGLBackend(),
+                      OpenGLESBackend(),
+                      VulkanBackend());
+
 }  // anonymous namespace
 }  // namespace dawn

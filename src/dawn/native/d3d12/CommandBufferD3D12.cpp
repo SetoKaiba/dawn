@@ -313,9 +313,11 @@ MaybeError RecordBufferTextureCopyWithTemporaryBuffer(CommandRecordingContext* r
 // Records the necessary barriers for a synchronization scope using the resource usage data
 // pre-computed in the frontend. Also performs lazy initialization if required. Returns whether any
 // UAV are used in the synchronization scope if `passHasUAV` is passed and no errors are hit.
-MaybeError TransitionAndClearForSyncScope(CommandRecordingContext* commandContext,
-                                          const SyncScopeResourceUsage& usages,
-                                          bool* passHasUAV = nullptr) {
+MaybeError TransitionAndClearForSyncScope(
+    CommandRecordingContext* commandContext,
+    const SyncScopeResourceUsage& usages,
+    bool* passHasUAV = nullptr,
+    absl::flat_hash_set<ID3D12Resource*>* concurrentPassResources = nullptr) {
     // Apply pending updates to all resource tables used in usages scope.
     // This has to be done before transitioning resources.
     // TODO(crbug.com/529883743): Consider folding the logic in GatherWritableTextures into the
@@ -365,6 +367,36 @@ MaybeError TransitionAndClearForSyncScope(CommandRecordingContext* commandContex
         ToBackend(usages.textures[i])
             ->TrackUsageAndGetResourceBarrierForPass(commandContext, &barriers,
                                                      usages.textureSyncInfos[i]);
+    }
+
+    if (concurrentPassResources != nullptr) {
+        if (!barriers.empty()) {
+            std::erase_if(barriers, [&](const D3D12_RESOURCE_BARRIER& b) {
+                if (b.Type != D3D12_RESOURCE_BARRIER_TYPE_UAV || b.UAV.pResource == nullptr) {
+                    return false;
+                }
+                return concurrentPassResources->contains(b.UAV.pResource);
+            });
+        }
+        for (size_t i = 0; i < usages.buffers.size(); ++i) {
+            if (usages.bufferSyncInfos[i].usage &
+                (wgpu::BufferUsage::Storage | kInternalStorageBuffer)) {
+                concurrentPassResources->insert(ToBackend(usages.buffers[i])->GetD3D12Resource());
+            }
+        }
+        for (size_t i = 0; i < usages.textures.size(); ++i) {
+            bool hasStorage = false;
+            usages.textureSyncInfos[i].Iterate(
+                [&](const SubresourceRange&, const TextureSyncInfo& syncInfo) {
+                    if (syncInfo.usage &
+                        (wgpu::TextureUsage::StorageBinding | kWriteOnlyStorageTexture)) {
+                        hasStorage = true;
+                    }
+                });
+            if (hasStorage) {
+                concurrentPassResources->insert(ToBackend(usages.textures[i])->GetD3D12Resource());
+            }
+        }
     }
 
     if (barriers.size()) {
@@ -1413,6 +1445,16 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* commandContext
                 break;
             }
 
+            case Command::CommandEncoderMemoryBarrier: {
+                mCommands.NextCommand<CommandEncoderMemoryBarrierCmd>();
+                D3D12_RESOURCE_BARRIER barrier = {};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+                barrier.UAV.pResource = nullptr;
+                commandList->ResourceBarrier(1, &barrier);
+                break;
+            }
+
             case Command::InsertDebugMarker: {
                 InsertDebugMarkerCmd* cmd = mCommands.NextCommand<InsertDebugMarkerCmd>();
                 std::string_view label = NextNullTerminatedString(&mCommands, cmd->length);
@@ -1505,6 +1547,9 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
     Command type;
     ComputePipeline* lastPipeline = nullptr;
     ImmediateTracker<ComputeImmediatesTracker> immediates = {};
+    absl::flat_hash_set<ID3D12Resource*> concurrentPassResources;
+    absl::flat_hash_set<ID3D12Resource*>* concurrentPassResourcesPtr =
+        computePass->concurrentDispatches ? &concurrentPassResources : nullptr;
     while (mCommands.NextCommandId(&type)) {
         switch (type) {
             case Command::Dispatch: {
@@ -1519,7 +1564,8 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
                     break;
                 }
 
-                DAWN_TRY(TransitionAndClearForSyncScope(commandContext, scope));
+                DAWN_TRY(TransitionAndClearForSyncScope(commandContext, scope, nullptr,
+                                                        concurrentPassResourcesPtr));
                 DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
                 immediates.SetNumWorkgroups(dispatch->x, dispatch->y, dispatch->z);
                 immediates.Apply(commandContext);
@@ -1534,7 +1580,8 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
                 const SyncScopeResourceUsage& scope =
                     resourceUsages.dispatchUsages[currentDispatch++];
 
-                DAWN_TRY(TransitionAndClearForSyncScope(commandContext, scope));
+                DAWN_TRY(TransitionAndClearForSyncScope(commandContext, scope, nullptr,
+                                                        concurrentPassResourcesPtr));
                 DAWN_TRY(bindingTracker->Apply(commandContext, &immediates));
                 immediates.Apply(commandContext);
 
@@ -1657,6 +1704,21 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
                 SetResourceTableBufferUsageCmd* cmd =
                     mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
                 cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
+                break;
+            }
+
+            case Command::ComputePassIndirectBufferBarrier: {
+                mCommands.NextCommand<ComputePassIndirectBufferBarrierCmd>();
+                break;
+            }
+
+            case Command::ComputePassMemoryBarrier: {
+                mCommands.NextCommand<ComputePassMemoryBarrierCmd>();
+                D3D12_RESOURCE_BARRIER barrier = {};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+                barrier.UAV.pResource = nullptr;
+                commandList->ResourceBarrier(1, &barrier);
                 break;
             }
 

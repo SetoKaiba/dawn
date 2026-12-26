@@ -48,6 +48,8 @@ InternalPipelineStore::~InternalPipelineStore() = default;
 void InternalPipelineStore::ResetScratchBuffers() {
     scratchStorage.Reset();
     scratchIndirectStorage.Reset();
+    dispatchIndirectBatchParamsPool.clear();
+    activeBatchParamsChunk = SIZE_MAX;
 }
 
 }  // namespace dawn::native

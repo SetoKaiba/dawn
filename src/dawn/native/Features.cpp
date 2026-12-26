@@ -312,6 +312,12 @@ static constexpr auto kFeatureInfo = std::to_array<FeatureEnumAndInfo>({
       "https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/dawn/features/"
       "buffer_map_write_extended_usages.md",
       FeatureInfo::FeatureState::Experimental}},
+    {Feature::ChromiumExperimentalPersistentMap,
+     {"Allow persistently mapped buffers created with BufferMapExtendedUsages or "
+      "BufferMapWriteExtendedUsages to remain mapped across GPU submissions.",
+      "https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/dawn/features/"
+      "buffer_map_extended_usages.md",
+      FeatureInfo::FeatureState::Experimental}},
     {Feature::AdapterPropertiesMemoryHeaps,
      {"Support querying memory heap info from the adapter.",
       "https://dawn.googlesource.com/dawn/+/refs/heads/main/docs/dawn/features/"
@@ -457,6 +463,11 @@ static constexpr auto kFeatureInfo = std::to_array<FeatureEnumAndInfo>({
      {"Experimental support for heterogeneous bindless resource tables including storage textures "
       "and storage buffers",
       "https://github.com/gpuweb/gpuweb/blob/main/proposals/bindless.md",
+      FeatureInfo::FeatureState::Experimental}},
+    {Feature::ChromiumExperimentalConcurrentExecution,
+     {"Experimental support for opt-in concurrent execution, including concurrent compute passes "
+      "and explicit encoder/pass memoryBarrier() synchronization",
+      "https://github.com/gpuweb/gpuweb/issues",
       FeatureInfo::FeatureState::Experimental}},
     {Feature::SubgroupSizeControl,
      {"Support the \"enable subgroup_size_control;\" directive in WGSL.",

@@ -146,7 +146,7 @@ bool PhysicalDevice::AreTimestampQueriesSupported() const {
 }
 
 bool PhysicalDevice::SupportsBufferMapExtendedUsages() const {
-    return GetDeviceInfo().isUMA && GetDeviceInfo().isCacheCoherentUMA;
+    return true;
 }
 
 void PhysicalDevice::InitializeSupportedFeaturesImpl() {
@@ -248,10 +248,8 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
 
     if (SupportsBufferMapExtendedUsages()) {
         EnableFeature(Feature::BufferMapExtendedUsages);
-    }
-
-    if (GetDeviceInfo().isUMA) {
         EnableFeature(Feature::BufferMapWriteExtendedUsages);
+        EnableFeature(Feature::ChromiumExperimentalPersistentMap);
     }
 
     // Temporarily only enable SharedBufferMemoryFromWindowsHandle on UMA.
@@ -285,6 +283,8 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     if (GetDeviceInfo().resourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2) {
         EnableFeature(Feature::ChromiumExperimentalSamplingResourceTable);
     }
+
+    EnableFeature(Feature::ChromiumExperimentalConcurrentExecution);
 }
 
 MaybeError PhysicalDevice::InitializeSupportedLimitsImpl(CombinedLimits* limits) {

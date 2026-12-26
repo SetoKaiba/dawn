@@ -27,10 +27,12 @@
 
 #include "dawn/native/DawnNative.h"
 
+#include <atomic>
 #include <string>
 #include <vector>
 
 #include "dawn/platform/DawnPlatform.h"
+#include "src/dawn/common/SystemUtils.h"
 #include "src/dawn/native/Adapter.h"
 #include "src/dawn/native/BindGroupLayout.h"
 #include "src/dawn/native/Buffer.h"
@@ -313,6 +315,39 @@ void PerformIdleTasks(const wgpu::Device& device) {
 
 bool IsDeviceLost(WGPUDevice device) {
     return FromAPI(device)->IsLost();
+}
+
+namespace {
+bool IsTruthyEnvVar(const char* name) {
+    auto [val, found] = GetEnvironmentVar(name);
+    return found && !val.empty() && val != "0" && val != "false" && val != "FALSE";
+}
+
+std::atomic<bool>& ConcurrentExecutionDisabledFlag() {
+    static std::atomic<bool> disabled(IsTruthyEnvVar("GFX_AB_DISABLE_CONCURRENT"));
+    return disabled;
+}
+
+std::atomic<bool>& BatchedIndirectDispatchValidationDisabledFlag() {
+    static std::atomic<bool> disabled(IsTruthyEnvVar("GFX_AB_DISABLE_BATCHED_INDIRECT"));
+    return disabled;
+}
+}  // namespace
+
+void SetConcurrentExecutionDisabled(bool disabled) {
+    ConcurrentExecutionDisabledFlag().store(disabled, std::memory_order_relaxed);
+}
+
+bool GetConcurrentExecutionDisabled() {
+    return ConcurrentExecutionDisabledFlag().load(std::memory_order_relaxed);
+}
+
+void SetBatchedIndirectDispatchValidationDisabled(bool disabled) {
+    BatchedIndirectDispatchValidationDisabledFlag().store(disabled, std::memory_order_relaxed);
+}
+
+bool GetBatchedIndirectDispatchValidationDisabled() {
+    return BatchedIndirectDispatchValidationDisabledFlag().load(std::memory_order_relaxed);
 }
 
 }  // namespace dawn::native

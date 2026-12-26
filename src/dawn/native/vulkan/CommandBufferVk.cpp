@@ -426,11 +426,31 @@ class ImmediateTracker : public T {
     }
 };
 
+struct ConcurrentTextureSubresourceKey {
+    Texture* texture;
+    VkImageAspectFlags aspectMask;
+    uint32_t mipLevel;
+    uint32_t arrayLayer;
+
+    bool operator==(const ConcurrentTextureSubresourceKey& other) const = default;
+
+    template <typename H>
+    friend H AbslHashValue(H h, const ConcurrentTextureSubresourceKey& k) {
+        return H::combine(std::move(h), k.texture, k.aspectMask, k.mipLevel, k.arrayLayer);
+    }
+};
+
+struct ConcurrentComputePassTracker {
+    absl::flat_hash_set<Buffer*> syncedBuffers;
+    absl::flat_hash_set<ConcurrentTextureSubresourceKey> syncedTextureSubresources;
+};
+
 // Records the necessary barriers for a synchronization scope using the resource usage
 // data pre-computed in the frontend. Also performs lazy initialization if required.
 MaybeError PrepareResourcesForSyncScope(Device* device,
                                         CommandRecordingContext* recordingContext,
-                                        const SyncScopeResourceUsage& scope) {
+                                        const SyncScopeResourceUsage& scope,
+                                        ConcurrentComputePassTracker* concurrentTracker = nullptr) {
     // Apply pending updates to all resource tables used in usages scope.
     // This has to be done before transitioning resources.
     // TODO(crbug.com/529883743): Consider folding the logic in GatherWritableTextures into the
@@ -480,6 +500,15 @@ MaybeError PrepareResourcesForSyncScope(Device* device,
         BufferBarrier barrier =
             buffer->TrackUsageAndGetResourceBarrier(usage, scope.bufferSyncInfos[i].shaderStages);
 
+        if (concurrentTracker != nullptr) {
+            const bool alreadySyncedInPass = !concurrentTracker->syncedBuffers.insert(buffer).second;
+            if (alreadySyncedInPass &&
+                barrier.srcStages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT &&
+                barrier.dstStages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) {
+                continue;
+            }
+        }
+
         if (barrier.dstStages & kVertexStages) {
             vertexBufferBarrier.Merge(barrier);
         } else {
@@ -516,6 +545,26 @@ MaybeError PrepareResourcesForSyncScope(Device* device,
             }));
         texture->TransitionUsageForPass(recordingContext, scope.textureSyncInfos[i], &imageBarriers,
                                         &srcStages, &dstStages);
+
+        if (concurrentTracker != nullptr) {
+            const bool isComputeOnly = (srcStages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT &&
+                                        dstStages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            std::erase_if(imageBarriers, [&](const VkImageMemoryBarrier& ib) {
+                bool allSubresourcesSynced = true;
+                for (uint32_t m = 0; m < ib.subresourceRange.levelCount; ++m) {
+                    for (uint32_t l = 0; l < ib.subresourceRange.layerCount; ++l) {
+                        ConcurrentTextureSubresourceKey key{
+                            texture, ib.subresourceRange.aspectMask,
+                            ib.subresourceRange.baseMipLevel + m,
+                            ib.subresourceRange.baseArrayLayer + l};
+                        if (concurrentTracker->syncedTextureSubresources.insert(key).second) {
+                            allSubresourcesSynced = false;
+                        }
+                    }
+                }
+                return isComputeOnly && allSubresourcesSynced && ib.oldLayout == ib.newLayout;
+            });
+        }
 
         if (!imageBarriers.empty()) {
             MergeImageBarriers(
@@ -1563,6 +1612,23 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* recordingConte
                 break;
             }
 
+            case Command::CommandEncoderMemoryBarrier: {
+                mCommands.NextCommand<CommandEncoderMemoryBarrierCmd>();
+                VkMemoryBarrier memoryBarrier;
+                memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                memoryBarrier.pNext = nullptr;
+                memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                                              VK_ACCESS_SHADER_WRITE_BIT |
+                                              VK_ACCESS_UNIFORM_READ_BIT |
+                                              VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+                device->fn.CmdPipelineBarrier(
+                    commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &memoryBarrier, 0, nullptr, 0,
+                    nullptr);
+                break;
+            }
+
             default:
                 break;
         }
@@ -1588,6 +1654,9 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
 
     size_t currentDispatch = 0;
     ComputePassState state(device->fn, recordingContext);
+    ConcurrentComputePassTracker concurrentTracker;
+    ConcurrentComputePassTracker* concurrentTrackerPtr =
+        computePassCmd->concurrentDispatches ? &concurrentTracker : nullptr;
 
     Command type;
     while (mCommands.NextCommandId(&type)) {
@@ -1612,7 +1681,8 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
                 DispatchCmd* dispatch = mCommands.NextCommand<DispatchCmd>();
 
                 DAWN_TRY(PrepareResourcesForSyncScope(
-                    device, recordingContext, resourceUsages.dispatchUsages[currentDispatch]));
+                    device, recordingContext, resourceUsages.dispatchUsages[currentDispatch],
+                    concurrentTrackerPtr));
                 currentDispatch++;
 
                 DAWN_TRY(state.SyncAndRun([&](const VulkanFunctions& vk, VkCommandBuffer commands) {
@@ -1626,7 +1696,8 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
                 VkBuffer indirectBuffer = ToBackend(dispatch->indirectBuffer)->GetHandle();
 
                 DAWN_TRY(PrepareResourcesForSyncScope(
-                    device, recordingContext, resourceUsages.dispatchUsages[currentDispatch]));
+                    device, recordingContext, resourceUsages.dispatchUsages[currentDispatch],
+                    concurrentTrackerPtr));
                 currentDispatch++;
 
                 DAWN_TRY(state.SyncAndRun([&](const VulkanFunctions& vk, VkCommandBuffer commands) {
@@ -1738,6 +1809,29 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
                 SetResourceTableBufferUsageCmd* cmd =
                     mCommands.NextCommand<SetResourceTableBufferUsageCmd>();
                 cmd->table->ApplyBufferUsage(cmd->buffer.Get(), cmd->usage);
+                break;
+            }
+
+            case Command::ComputePassIndirectBufferBarrier: {
+                mCommands.NextCommand<ComputePassIndirectBufferBarrierCmd>();
+                break;
+            }
+
+            case Command::ComputePassMemoryBarrier: {
+                mCommands.NextCommand<ComputePassMemoryBarrierCmd>();
+                VkMemoryBarrier memoryBarrier;
+                memoryBarrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                memoryBarrier.pNext = nullptr;
+                memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                                              VK_ACCESS_SHADER_WRITE_BIT |
+                                              VK_ACCESS_UNIFORM_READ_BIT |
+                                              VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+                device->fn.CmdPipelineBarrier(
+                    commands,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0,
+                    1, &memoryBarrier, 0, nullptr, 0, nullptr);
                 break;
             }
 

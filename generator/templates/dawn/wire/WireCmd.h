@@ -76,7 +76,9 @@ namespace dawn::wire {
         "CommandEncoderSetResourceUsage",
         "ComputePassEncoderSetResourceUsage",
         "ResourceTableSetResourceUsage",
+        "CommandEncoderMemoryBarrier",
         "CommandEncoderSetBufferUsage",
+        "ComputePassEncoderMemoryBarrier",
         "ComputePassEncoderSetBufferUsage",
         "ResourceTableSetBufferUsage",
     ] %}
